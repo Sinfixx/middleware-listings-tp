@@ -1,6 +1,7 @@
 package com.app.listings.application.service;
 
 import com.app.listings.domain.entity.Listing;
+import com.app.listings.web.dto.ListingRequestDto;
 
 /**
  * Listing service - application port.
@@ -13,7 +14,7 @@ import com.app.listings.domain.entity.Listing;
  */
 public interface ListingService {
 
-    Listing create(Long ownerId, Object dto);
+    Listing create(Long ownerId, ListingRequestDto dto);
 
     Listing findById(Long id, Long requestingUserId);
 
