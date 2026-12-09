@@ -10,12 +10,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.math.BigDecimal;
+import com.app.listings.domain.Category;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 /**
  * ListingService implementation.
  * To be completed according to exercise.md (Steps 2-3 - CRUD & security,
  * Step 6 - versioning, Step 7 - geolocation).
  */
+
 @Service
 @Transactional
 public class ListingServiceImpl implements ListingService {
@@ -48,6 +53,12 @@ public class ListingServiceImpl implements ListingService {
     @Override
     public Listing findById(Long id, Long requestingUserId) {
         throw new UnsupportedOperationException("Not implemented yet");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<Listing> list(Category category, BigDecimal maxPrice, Pageable pageable) {
+        return listingRepository.search(category, maxPrice, pageable);
     }
 
     @Override
