@@ -50,6 +50,27 @@ public class Listing {
     @JoinColumn(name = "user_id", nullable = false)
     private User owner;
 
+    @Column
+    private Boolean negotiable;
+
+    @Column(name = "street_address", length = 255)
+    private String streetAddress;
+
+    @Column(length = 100)
+    private String city;
+
+    @Column(name = "postal_code", length = 20)
+    private String postalCode;
+
+    @Column(length = 100)
+    private String country;
+
+    @Column
+    private Double latitude;
+
+    @Column
+    private Double longitude;
+
     public Listing() {
     }
 
@@ -117,6 +138,15 @@ public class Listing {
 
     public Listing withOwner(User owner) {
         this.owner = owner;
+        return this;
+    }
+
+    public Boolean getNegotiable() {
+        return negotiable;
+    }
+
+    public Listing withNegotiable(Boolean negotiable) {
+        this.negotiable = negotiable;
         return this;
     }
 }
