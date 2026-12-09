@@ -57,16 +57,23 @@ public class ListingServiceImpl implements ListingService {
         return listingRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Listing", id));
     }
-
-    @Override
+      
     @Transactional(readOnly = true)
     public Page<Listing> list(Category category, BigDecimal maxPrice, Pageable pageable) {
         return listingRepository.search(category, maxPrice, pageable);
     }
 
     @Override
-    public void update(Long id, Long requestingUserId, Object dto) {
-        throw new UnsupportedOperationException("Not implemented yet");
+    public Listing update(Long id, Long requestingUserId, ListingRequestDto dto) {
+        Listing listing = findById(id, requestingUserId);
+        listing.withTitle(dto.getTitle())
+                .withDescription(dto.getDescription())
+                .withPrice(dto.getPrice())
+                .withCategory(dto.getCategory());
+        if (dto.getActive() != null) {
+            listing.withActive(dto.getActive());
+        }
+        return listingRepository.save(listing);
     }
 
     @Override

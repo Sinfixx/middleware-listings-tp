@@ -82,8 +82,13 @@ public class ListingController {
     }
 
     @PutMapping("/{id}")
-    public ListingResponseDto update(@PathVariable Long id, @RequestBody ListingRequestDto request) {
-        throw new UnsupportedOperationException("Not implemented yet");
+    public ListingResponseDto update(
+            @PathVariable Long id,
+            @Valid @RequestBody ListingRequestDto request,
+            Authentication authentication) {
+        User requester = userService.findByEmail(authentication.getName());
+        Listing listing = listingService.update(id, requester.getId(), request);
+        return ListingResponseDto.from(listing);
     }
 
     @DeleteMapping("/{id}")

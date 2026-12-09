@@ -22,9 +22,9 @@ public interface ListingService {
 
     Listing findById(Long id, Long requestingUserId);
 
+    Listing update(Long id, Long requestingUserId, ListingRequestDto dto);
+  
     Page<Listing> list(Category category, BigDecimal maxPrice, Pageable pageable);
-
-    void update(Long id, Long requestingUserId, Object dto);
 
     void delete(Long id, Long requestingUserId);
 }
