@@ -7,6 +7,7 @@ import com.app.listings.domain.entity.User;
 import com.app.listings.web.dto.ListingRequestDto;
 import com.app.listings.web.dto.ListingResponseDto;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -91,8 +92,10 @@ public class ListingController {
         return ListingResponseDto.from(listing);
     }
 
+    @ResponseStatus(HttpStatus.NO_CONTENT)
     @DeleteMapping("/{id}")
-    public void delete(@PathVariable Long id) {
-        throw new UnsupportedOperationException("Not implemented yet");
+    public void delete(@PathVariable Long id, Authentication authentication) {
+        User requester = userService.findByEmail(authentication.getName());
+        listingService.delete(id, requester.getId());
     }
 }
