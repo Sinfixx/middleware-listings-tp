@@ -1,9 +1,18 @@
 package com.app.listings.web.controller;
 
+import com.app.listings.application.service.ListingService;
+import com.app.listings.application.service.UserService;
+import com.app.listings.domain.entity.Listing;
+import com.app.listings.domain.entity.User;
 import com.app.listings.web.dto.ListingRequestDto;
 import com.app.listings.web.dto.ListingResponseDto;
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
+import java.net.URI;
 import java.util.List;
 
 /**
@@ -24,13 +33,29 @@ import java.util.List;
 @RequestMapping("/listings")
 public class ListingController {
 
-    /* TODO: inject the listing service + the current-user service */
+    private final ListingService listingService;
+    private final UserService userService;
+
+    public ListingController(ListingService listingService, UserService userService) {
+        this.listingService = listingService;
+        this.userService = userService;
+    }
 
     @PostMapping
-    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
-    public ListingResponseDto create(@RequestBody ListingRequestDto request) {
-        // TODO: implement the call to the business service
-        throw new UnsupportedOperationException("Not implemented yet");
+    public ResponseEntity<ListingResponseDto> create(
+            @Valid @RequestBody ListingRequestDto request,
+            Authentication authentication) {
+        User owner = userService.findByEmail(authentication.getName());
+        Listing listing = listingService.create(owner.getId(), request);
+        ListingResponseDto response = ListingResponseDto.from(listing);
+
+        URI location = ServletUriComponentsBuilder
+                .fromCurrentRequestUri()
+                .path("/{id}")
+                .buildAndExpand(listing.getId())
+                .toUri();
+
+        return ResponseEntity.created(location).body(response);
     }
 
     @GetMapping

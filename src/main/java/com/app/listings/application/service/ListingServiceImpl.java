@@ -1,7 +1,15 @@
 package com.app.listings.application.service;
 
 import com.app.listings.domain.entity.Listing;
+import com.app.listings.domain.entity.User;
+import com.app.listings.domain.repository.ListingRepository;
+import com.app.listings.domain.repository.UserRepository;
+import com.app.listings.web.dto.ListingRequestDto;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 /**
  * ListingService implementation.
@@ -9,11 +17,32 @@ import org.springframework.stereotype.Service;
  * Step 6 - versioning, Step 7 - geolocation).
  */
 @Service
+@Transactional
 public class ListingServiceImpl implements ListingService {
 
+    private final ListingRepository listingRepository;
+    private final UserRepository userRepository;
+
+    public ListingServiceImpl(ListingRepository listingRepository, UserRepository userRepository) {
+        this.listingRepository = listingRepository;
+        this.userRepository = userRepository;
+    }
+
     @Override
-    public Listing create(Long ownerId, Object dto) {
-        throw new UnsupportedOperationException("Not implemented yet");
+    public Listing create(Long ownerId, ListingRequestDto dto) {
+        User owner = userRepository.findById(ownerId)
+                .orElseThrow(() -> new IllegalArgumentException("Unknown user id " + ownerId));
+
+        Listing listing = new Listing()
+                .withTitle(dto.getTitle())
+                .withDescription(dto.getDescription())
+                .withPrice(dto.getPrice())
+                .withCategory(dto.getCategory())
+                .withCreationDate(Instant.now().truncatedTo(ChronoUnit.MICROS))
+                .withActive(true)
+                .withOwner(owner);
+
+        return listingRepository.save(listing);
     }
 
     @Override
