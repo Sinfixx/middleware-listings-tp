@@ -2,6 +2,7 @@ package com.app.listings.application.service;
 
 import com.app.listings.domain.entity.Listing;
 import com.app.listings.domain.entity.User;
+import com.app.listings.domain.exception.ResourceNotFoundException;
 import com.app.listings.domain.repository.ListingRepository;
 import com.app.listings.domain.repository.UserRepository;
 import com.app.listings.web.dto.ListingRequestDto;
@@ -46,8 +47,10 @@ public class ListingServiceImpl implements ListingService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Listing findById(Long id, Long requestingUserId) {
-        throw new UnsupportedOperationException("Not implemented yet");
+        return listingRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Listing", id));
     }
 
     @Override
