@@ -1,1509 +1,1042 @@
-# Classifieds API — Progressive Implementation (TP1)
+# TP Keycloak — Progressive Implementation
 
 ## Overview
 
-You are building a **classifieds listings** micro-service, in pairs. The
-skeleton you receive compiles, boots, and passes a context test
-(`ListingsSmokeTest`). Your job is to implement the API **feature by
-feature**, in the order below. The **core** steps fit in about **5h30**; the
-**bonus** steps fill the rest of the session.
-
-The specification describes **behaviors, contracts, and status codes**. It does
-**not** prescribe the internal design: structure the code as you see fit, as
-long as the **observable behavior** matches the contract.
+This is the follow-up to the Spring Boot TP (TP1, `../middleware-listings-tp/`). We reuse
+the TP1 API and **replace its HTTP Basic authentication** with Keycloak via the
+OAuth2 / OIDC flow.
 
 **Validation method (the contract):** each step's **`Expected behavior`** is
-the contract. Its **`Verify`** section (Step 10: **`Final checks`**) is the
-definition of done:
-- one folder of the **Bruno** collection to run: every test green. Each
-  test is named after a rule of *Expected behavior*, which stays the
-  reference;
-- when needed, a table to read in **Adminer**, a `grep` in the code, or a
-  restart described in [`docs/verification.md`](docs/verification.md).
+the contract. Its **`Verify`** section (Step 9: **`Final checks`**) is the
+definition of done, and what gets graded: one folder of the **Bruno**
+collection of this repo (`bruno/`) to run against the running stack, plus the
+few checks the contract cannot show (Adminer, `grep`, a console). Java tests are
+**optional** and not part of the deliverable; the TP1 smoke test keeps
+`mvn clean verify` green.
 
-Both tools are set up in [`README.md`, "Verification tools"](README.md).
+The specification describes **behaviors, contracts, and status codes**.
+It does NOT prescribe the internal implementation.
 
-Writing Java tests is **encouraged but optional**; it is **not** part of the
-deliverable. `ListingsSmokeTest` is the minimum that must stay green
-(`mvn clean verify`).
+New to Keycloak, OAuth2, OIDC, or JWT? Read [`docs/primer.md`](docs/primer.md)
+first (5 minutes).
 
-New to Maven or Spring Boot, or writing tests? Read
-[`docs/primer.md`](docs/primer.md) first (5 minutes).
-
-> **Prerequisite:** none — this is TP1. Install and run instructions are in
-> [`README.md`](README.md).
+> **Prerequisite: TP1 is done and green.** Concretely, the TP1 API
+> (`../middleware-listings-tp`) passes its own core checklists (register, CRUD, ownership,
+> versioning, metrics) using HTTP Basic authentication.
+> For this TP the API runs on port **8080** (unchanged) with Keycloak on
+> **8081** — read **README → Run** for the shared-network setup and the one
+> required edit in `../middleware-listings-tp/docker-compose.yml`
+> (issuer/JWKS env; no port change). If TP1 is not yet at that state, finish
+> it first before starting this one.
+>
+> This TP only changes **who the user is** and how the API verifies them.
 
 ### How to read a step
 
 | Section | What it gives you |
 |---|---|
-| **Outcome** | the observable result, in one or two lines |
+| **Outcome** | the observable result |
 | **Why this step** | the concept taught and the real problem it solves |
-| **How it fits** | where the request goes and which part you change (when several layers are involved) |
-| **Build it** | the changes, grouped by layer, in order; the `→` line under each item says what breaks without it |
-| **Checkpoint** | a quick call to confirm a group works before starting the next one |
-| **Expected behavior** | the contract: statuses, bodies, rules |
-| **Verify** | the definition of done: the Bruno folder to run, plus the checks the table cannot show (Adminer, `grep`, restart) |
-| **If you are stuck** | folded: open it only when blocked; pointers to the class, annotation, or documentation, never the full code |
+| **How it fits** | where the request or the token goes and which part you change (when several components are involved) |
+| **Build it** | the changes, grouped, in order; the `→` line under each item says what breaks without it |
+| **Checkpoint** | a quick request or table read to confirm a group works before starting the next one |
+| **Expected behavior** | the contract: statuses, claims, rules |
+| **Verify** | the definition of done: the Bruno folder to run ([`docs/verification.md` §5](docs/verification.md)), plus the checks the contract cannot show |
+| **If you are stuck** | folded: open it only when blocked; pointers to the class, setting, or documentation, never the full code |
 
 ---
 
 ## Domain & data model (this TP)
 
-Everything you build sits on this domain. Each step below is one facet of it.
+The domain (TP1) does not change: actors, the two entities, 1-N ownership,
+active lifecycle. What changes is **where the user lives**.
 
-### Actors
+| Data | TP1 (local) | TP2 (external) |
+|---|---|---|
+| Identity (email, username, password, role) | PostgreSQL `app_user` + BCrypt | **Keycloak** (realm `listings`) |
+| Listing content | PostgreSQL `listing` | PostgreSQL `listing` (unchanged) |
+| "Who owns the listing" | `listing.user_id` | **`listing.owner_sub`** = `sub` claim of the JWT |
 
-| Actor | What they can do |
-|---|---|
-| **Visitor** (anonymous) | Browse and read any *active* listing. No account. |
-| **Seller** (the only role) | A registered user who creates and manages **their own** listings. Every registered account is a `SELLER`. There is no admin role. |
+### What the API needs to know from Keycloak
 
-### Entities
+Two **claims** are sufficient:
 
-**`User`** — a seller account (table `app_user`, **provided**).
+- **`sub`** — a stable, unique user identifier (UUID). This is the new
+  "owner".
+- **`realm_access.roles`** — the list of realm roles (here: `["seller"]`).
 
-| attribute | note |
-|---|---|
-| `id` | primary key (surrogate) |
-| `email` | **unique**, the Basic-auth login |
-| `username` | displayed name |
-| `passwordHash` | BCrypt hash; the raw password is never stored |
-| `role` | always `SELLER` |
-| `registrationDate` | account creation time (ISO-8601) |
+Everything else (`name`, `email`, `preferred_username` …) is cosmetic.
 
-**`Listing`** — an item offered for sale (table `listing`, **you complete it**).
+> **Key idea**: the API no longer stores a `user` table. The `sub` claim
+> *is* the user. `listing.owner_sub` stores it.
 
-| attribute | V1 (Step 2a) | V2 (Steps 5-6b) | visible to |
-|---|:--:|:--:|---|
-| `id`, `title` (1-120), `description` (0-2000), `price` (>0), `category` (9 values), `creationDate` | ✓ | ✓ | everyone |
-| `active` | stored | ✓ | owner only (V2) |
-| `negotiable` | — | ✓ | everyone (V2) |
-| `streetAddress`, `city`, `postalCode`, `country`, `latitude`, `longitude` | — | ✓ | owner only (V2) |
+### The pieces of this TP, in one picture
 
-### Relationship
-
-```mermaid
-erDiagram
-    User ||--o{ Listing : "owns (listing.user_id)"
-```
-
-The relation is the `owner` attribute of `Listing` (`@ManyToOne`).
-
-### Lifecycle
-
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> Active : POST
-    Active --> Hidden : owner sets active = false
-    Hidden --> Active : owner sets active = true
-    Active --> [*] : owner DELETE
-    Hidden --> [*] : owner DELETE
-    note right of Active : listed and readable by everyone
-    note right of Hidden : owner only, 404 for everyone else
-```
-
-> Keep these four ideas in mind (*actors, the two entities, the 1-to-N
-> ownership, the active lifecycle*): almost every `Expected behavior` below is
-> a rule about one of them.
-
-### The layers of this project
-
-Every request crosses the same layers. Each step changes one or more of them.
+Every step below touches one part of this picture.
 
 ```mermaid
 flowchart TD
-    req(["HTTP request"])
-    sec["<b>security chain</b><br/>config/SecurityConfig<br/><i>who may call? (401)</i>"]
-    ctl["<b>controller</b><br/>web/controller/* · web/dto/*<br/><i>HTTP in/out: parameters, DTOs, status codes<br/>the JSON contract (what the client sends and sees)</i>"]
-    svc["<b>service</b><br/>application/service/*<br/><i>business rules: ownership, visibility, defaults</i>"]
-    repo["<b>repository</b><br/>domain/repository/* · domain/entity/*<br/><i>queries · Java view of the tables (JPA)</i>"]
-    db[("<b>database</b><br/>db/changelog/*.yaml<br/><i>the tables themselves (Liquibase)</i>")]
-    adv["<b>web/advice/GlobalExceptionHandler</b><br/><i>errors from any layer → problem detail + status</i>"]
-    req --> sec --> ctl --> svc --> repo --> db
-    sec & ctl & svc & repo -.-> adv
+    client(["<b>client</b><br/>Bruno / SPA"])
+    kc["<b>Keycloak :8081</b><br/>realm listings<br/>users alice, bob, carol"]
+    subgraph api["listings-api :8080"]
+        sec["<b>security chain</b> · Steps 3a-3b<br/><i>verify signature, iss, aud, exp</i>"]
+        map["<b>role mapping</b> · Step 4<br/><i>realm_access.roles → authorities</i>"]
+        svc["<b>service</b> · Step 5<br/><i>owner check: jwt.sub == listing.owner_sub</i>"]
+    end
+    db[("PostgreSQL<br/>listing.owner_sub")]
+    client -- "(1) get a token" --> kc
+    kc -. "JWT (signed)" .-> client
+    client -- "(2) Authorization: Bearer #lt;jwt#gt;" --> sec
+    sec -- "(3) public keys, fetched once" --> kc
+    sec --> map --> svc --> db
 ```
 
-In the *How it fits* diagrams of the steps, the highlighted boxes are the
-parts you write in that step; the others are provided or already built.
+In the step diagrams, the highlighted boxes are the parts you change in that
+step, red boxes are error statuses, and grey dashed boxes are deleted.
 
 ---
 
 ## Scope
 
-| Track | Steps | Indicative time |
-|---|---|---|
-| **CORE** (required) | 1 · 2a-2e · 3 · 5 · 6a · 6b · 8 | ~5h30 |
-| **BONUS** (start only when the core `Verify` lists are green) | 4 (JSON + XML) · 7 (GPS enrichment) · 9 (distance search) | ~2h30 |
-| **DELIVERY** | 10 (final integration) | ~0h30 |
+| Track | Steps |
+|---|---|
+| **Core** (required) | 1 · 2 · 3a · 3b · 4 · 5 |
+| **Bonus** (start only when the core `Verify` sections are green) | 6 (401/403 contracts) · 7 (SPA) · 8a-8b (step-up flow, WebAuthn) · refresh · multi-client · logout · admin UI |
+| **Delivery** | 9 (final integration — see Step 9) |
 
 ```mermaid
 flowchart TD
     subgraph core1["CORE, in order"]
         direction LR
-        s1["1<br/>accounts"] --> s2["2a-2e<br/>create, read, update,<br/>delete, search"] --> s3["3<br/>access rules"]
+        s1["1<br/>stack up"] --> s2["2<br/>token + JWT"] --> s3a["3a<br/>declare"] --> s3b["3b<br/>Bearer"]
     end
     subgraph core2[" "]
         direction LR
-        s5["5<br/>V2 columns"] --> s6a["6a<br/>routing"] --> s6b["6b<br/>V2 contract"] --> s8["8<br/>metrics"]
+        s4["4<br/>roles"] --> s5["5<br/>owner_sub"]
     end
     subgraph bonus["BONUS"]
         direction LR
-        s4["4<br/>JSON + XML"]
-        s7["7<br/>GPS"]
-        s9["9<br/>distance"]
-        s4 ~~~ s7 ~~~ s9
+        s6["6<br/>401 / 403"]
+        s7["7<br/>SPA"]
+        s8a["8a<br/>step-up"] --> s8b["8b<br/>WebAuthn"]
+        s6 ~~~ s7 ~~~ s8a
     end
-    core1 --> core2 --> s10["10<br/>delivery"]
-    core2 -. "core green" .-> bonus -.-> s10
+    core1 --> core2 --> s9["9<br/>delivery"]
+    core2 -. "core green" .-> bonus -.-> s9
     classDef bonusStep stroke-dasharray:4 3
-    class s4,s7,s9 bonusStep
+    class s6,s7,s8a,s8b bonusStep
 ```
 
-Bonus steps keep their number (Step 4 sits between 3 and 5); skip them on
-the first pass.
+Bonus steps are optional but count for the grade if you deliver them.
 
 ---
 
 ## Conventions
 
-- **Vocabulary** used in every step:
-  - an **endpoint** is an HTTP method plus a path, e.g. the endpoint
-    `GET /listings/{id}`;
-  - the method says what the request does: `GET` reads, `POST` creates,
-    `PUT` replaces, `DELETE` deletes;
-  - every response carries an **HTTP status code**: `2xx` for a success,
-    `4xx` for an error of the client's request, `5xx` for an error of the
-    server. In the tables, the *Status* and *Errors* columns list these
-    codes.
-- Timestamps are ISO-8601 (`2026-11-10T09:30:00Z`).
-- Monetary amounts are decimals with 2 digits (`350.00`).
-- Error responses are **problem details** (RFC 9457), with the content type
-  `application/problem+json` whatever the `Accept` header:
-  - shape: `{ "title": "Not Found", "status": 404, "detail": "Listing 42 not found", "instance": "/listings/42" }`;
-  - extra members: `fields` (422, one entry per invalid field) and
-    `availableVersions` (unknown version, Step 6a);
-  - every status and the exception behind it: [Appendix C](#appendix-c--status-codes).
-- **Errors of your code:** an exception you throw needs a handler in
-  `GlobalExceptionHandler`, otherwise it returns **500**. Step 2b explains
-  the mechanism; each step names the handler to add.
-- Content type: `application/json` by default; `application/xml` is added in
-  Step 4 (bonus).
-- API versions: `V1` and `V2`, selected with the query parameter
-  `?version=V1|V2` (Step 6a). No parameter means V1.
-- Authentication: **HTTP Basic**, no login form, no session.
-- Test accounts used in every `Verify`: `alice@test.org` (owner) and
-  `bob@test.org` (non-owner), password `secret123`.
-- **Rebuild after every Java change:** in Docker mode the container runs the
-  image built earlier, so a change is not in it until
-  `docker compose up -d --build listings-api` (see [`README.md`](README.md)).
+- Tokens are **JWTs** signed with RS256 by Keycloak.
+- The API expects the token in the HTTP header `Authorization: Bearer <jwt>`.
+- The issuer is `http://localhost:8081/realms/listings`.
+- The audience is `listings-api`: every token of the realm carries
+  `aud: listings-api` (audience mapper in `realm/realm.json`), and the API
+  rejects a token whose `aud` does not contain it.
+- `GET /listings*` stays **public** (same as TP1). Writes require a valid
+  token whose `realm_access.roles` contains `seller`, mapped to the Spring
+  authority `ROLE_SELLER` (so TP1's `hasRole("SELLER")` rules do not change
+  from Step 4 on; Step 3b uses `authenticated()` in the meantime).
+- Accounts (password `secret`): `alice` and `bob` have the role `seller`;
+  `carol` has no role.
+- Access tokens expire after **5 minutes**: get a fresh one when a call that
+  worked starts returning 401.
+- Errors are **problem details**, as in TP1 (RFC 9457,
+  `application/problem+json`: `title`, `status`, `detail`, `instance`, plus
+  `fields` for a 422). Every status and its trigger:
+  [Appendix D](#appendix-d--status-codes).
+- Verification: the **Bruno** collection of this repo (`bruno/`), one
+  folder per step, plus the TP1 checks replayed with Keycloak tokens; see
+  [`README.md`](README.md), "Verify with Bruno", and
+  [`docs/verification.md` §5](docs/verification.md) for the folder of each
+  step. The tables are read in Adminer (<http://localhost:8082>, TP1 stack).
+- **Rebuild after every change to the TP1 repo:**
+  `cd "$TP1_DIR" && docker compose up -d --build listings-api` (the container
+  runs the image built earlier).
 
 ---
 
-## Step 1 - User accounts   CORE
+## Step 1 — Bring up the stack   CORE
 
-**Outcome** — A visitor registers with the endpoint `POST /auth/register`,
-which answers the HTTP status code **201** (*Created*); they then read their
-own account with the endpoint `GET /auth/me` over HTTP Basic, which answers
-the status code **200** (*OK*).
+**Outcome** — The Keycloak identity stack is **running and verified**:
+**Keycloak (26.8)** + **Postgres (16)** are healthy, the realm **`listings`**
+is imported from `realm/realm.json`, and the OIDC metadata + JWKS + account +
+admin consoles are reachable. The API and the SPA can now rely on a **real
+issuer** before any application code changes.
 
-**Why this step** — You learn how a controller **delegates**: it translates
-HTTP into a service call and the result back into HTTP, and holds no business
-logic. Accounts are also the prerequisite of everything else: a listing needs
-an owner.
+**Why this step** — An identity provider is infrastructure the API depends on,
+like its database. You start it first and check it answers, so that every
+later failure points at your code, not at a stack that was never up.
 
 ### How it fits
 
 ```mermaid
 flowchart LR
-    reg(["POST /auth/register"]) --> ac
-    me(["GET /auth/me"]) --> sc["security chain<br/><i>checks Basic, provided</i>"] --> ac
-    ac["<b>AuthController</b><br/><i>the only part you write in this step</i>"]
-    ac -- "register" --> us["UserService"]
-    ac -- "findByEmail" --> us
-    us --> ur["UserRepository"] --> t[("app_user")]
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    class ac todo
+    subgraph net["network middleware (TP1)"]
+        subgraph tp1["../middleware-listings-tp compose"]
+            api["listings-api<br/>:8080"]
+            pg[("listings-postgres<br/>:5435")]
+        end
+        subgraph kcs["keycloak compose"]
+            kc["<b>keycloak</b><br/>:8081 → 8080<br/>:9001 → 9000 (health)"]
+            kpg[("keycloak-postgres<br/>:5436")]
+        end
+    end
+    realm["realm/realm.json"] -. "imported at first boot" .-> kc
 ```
 
 ### Build it
 
-Everything except the controller is **provided**: entity, repository, service,
-DTOs, BCrypt encoder, the interface `UserDetailsService`, and the handlers of
-the status codes 409 and 422. Do not re-implement them.
+> **Pre-req** — Docker Compose is available. The API and Keycloak are in this
+> workspace's `docker-compose.yml`; the issuer and in-network JWKS URL are
+> already configured for later resource-server steps.
 
-1. **Inject** the interface `UserService` into
-   `web/controller/AuthController.java`.
-   → The controller does not create accounts itself: the provided service
-   checks uniqueness (status code 409 when the email is taken), hashes the
-   password, and sets the role.
-2. **Wire** the method `register`:
-   - take a request body of the class `UserRequestDto`, annotated with
-     `@Valid`;
-   - call the method `UserService.register`;
-   - return `UserResponseDto.from(user)` (the factory method `from`) with **201**.
-
-   → Without the annotation `@Valid`, invalid input reaches the database
-   instead of returning the status code 422. Returning the entity `User`
-   instead of the DTO would put the password hash in the JSON.
-3. **Wire** the method `me`:
-   - get the authenticated email from Spring Security;
-   - load the user with the method `UserService.findByEmail`;
-   - return `UserResponseDto.from(user)`.
-
-   → With HTTP Basic there is no session or token: Spring Security has
-   already checked the credentials of this request; `me` only reads whose
-   they are.
+1. **Start** the stack from this workspace with `docker compose up -d`.
+   → Compose starts both PostgreSQL services before their dependent API and
+   Keycloak containers, and creates the shared `middleware` network.
+2. **Wait** for `keycloak` + `keycloak-postgres` to become **healthy**
+   (`docker compose logs -f keycloak` to watch the realm import).
+   → The realm is imported during the first boot; a token request before the
+   end of the import fails. "Healthy" is the readiness check: once it is
+   green, the realm is there. The import only runs if the realm does not
+   exist yet: with a volume from an earlier run, the log says `Import
+   skipped` and the realm may differ from `realm.json` (the Bruno test
+   `Users alice bob carol` shows it). Reset with
+   [`docs/verification.md` §9](docs/verification.md).
+3. **Check** the realm, the OIDC metadata, and the consoles (the `Verify`
+   list).
+   → The metadata document is what the API reads in Step 3a: if it is wrong
+   here, the API cannot start there.
 
 ### Expected behavior
-
-| Request | Status | Body |
-|---|---|---|
-| `POST /auth/register`, valid payload | **201** | `id`, `email`, `username`, `role: "SELLER"`, `registrationDate`; **no** `password`, **no** `passwordHash` |
-| `POST /auth/register`, email already used | **409** | problem detail |
-| `POST /auth/register`, invalid email / blank username / password < 6 chars | **422** | problem detail with a `fields` map |
-| `GET /auth/me`, no credentials or wrong password | **401** | — |
-| `GET /auth/me`, valid Basic credentials | **200** | same shape as the register response |
-
-- The password is stored as a BCrypt hash in `app_user.password_hash`, never in
-  plain text.
-- Every account receives the role `SELLER`.
+- `docker compose ps` shows `keycloak` and `keycloak-postgres` **healthy**
+  (Keycloak's healthcheck is its readiness endpoint: healthy = realm imported
+  and server ready); `listings-api` is `Up` on `8080`.
+- `GET http://localhost:9001/health/ready` (management port) → **200**,
+  `"status": "UP"`.
+- The realm **`listings`** exists (imported automatically from
+  `realm/realm.json`).
+- OIDC metadata
+  `GET /realms/listings/.well-known/openid-configuration` → **200** with
+  `issuer = http://localhost:8081/realms/listings`.
+- Public endpoints reachable: **JWKS**, the **account** console, the **admin**
+  console.
 
 ### Verify
 
-- [ ] Bruno, folder `Step 1 - Accounts`: every test is green
-- [ ] Adminer, table `app_user`, *Select data*: the `password_hash` of `alice@test.org` starts with `$2a$`, never `secret123`
+- [ ] Bruno, folder `Step 1 - Stack and realm`: every test is green
+- [ ] `docker compose ps` → `keycloak` and `keycloak-postgres` **healthy**
+- [ ] You can log in as `alice` / `secret` on the account console
 
 <details>
 <summary><strong>If you are stuck</strong></summary>
 
-- `ResponseEntity.status(...)` or the annotation `@ResponseStatus` sets 201.
-- The current user: a controller parameter of type `Authentication` (or
-  `Principal`);
-  its method `getName()` returns the email.
-- There is **no** `/login` endpoint: HTTP Basic sends the credentials on every
-  request. Reference:
-  <https://docs.spring.io/spring-security/reference/7.1/servlet/authentication/passwords/basic.html>
+- Start from **README → Run**.
+- If the realm is missing, the **import** failed — tail the `keycloak` logs for the `import` line and confirm `realm/realm.json` is mounted.
+- Start, URLs, accounts, the folder of each step: [`docs/verification.md`](docs/verification.md).
 
 </details>
 
 ---
 
-## Step 2a - Create a listing   CORE
+## Step 2 — Understand the flow (token + JWT)   CORE
 
-**Outcome** — An authenticated seller creates a listing with the endpoint
-`POST /listings`, which answers the HTTP status code **201** (*Created*) and a
-`Location` header; invalid input answers the status code **422**
-(*Unprocessable Content*), a malformed body the status code **400**
-(*Bad Request*).
+**Outcome** — You can **obtain a token** for `alice` (confidential client
+`listings-api`, password grant), **decode the JWT**, and **read the claims**
+the API will receive — `iss`, `sub`, `azp`, `preferred_username`, and
+`realm_access.roles` ⊇ `["seller"]` — with a **`refresh_token`** and a **JWKS**
+endpoint that verifies the signature (RS256). A **bad password → 400
+`invalid_grant`**. No Java involved — this is **pure protocol**.
 
-**Why this step** — The first endpoint of a resource crosses every layer,
-from the table to the JSON: you build each layer once, here, and Steps 2b-2e
-add to layers that already exist. The request DTO is also the API's first filter:
-it decides what a client may send and rejects invalid input before your code
-runs.
+**Why this step** — Before writing code that trusts a token, you look at one.
+Every security decision of Steps 3b to 5 reads a claim you see here: `iss`
+for trust, `realm_access.roles` for permission, `sub` for ownership.
 
-> In Steps 2a-2e **every** call is authenticated (the skeleton requires it).
-> Public reads, the owner-only rule, and hidden listings come in Step 3.
+### How it fits
+
+```mermaid
+sequenceDiagram
+    participant C as Bruno
+    participant K as Keycloak
+    C->>K: POST /realms/listings/protocol/openid-connect/token<br/>client listings-api + secret, user alice + password
+    K-->>C: access_token (JWT), refresh_token, expires_in
+    Note over C: decode the payload:<br/>iss, sub, azp, realm_access.roles
+    C->>K: GET /realms/listings/protocol/openid-connect/certs
+    K-->>C: public keys (JWKS)
+```
+
+### Build it
+
+> This step is **read-only**: you **run the requests** of the Bruno folder
+> `Step 2 - Token and JWT` and read what they return (no code, no config).
+> The claims are explained in [`docs/verification.md` §6](docs/verification.md).
+
+1. **Obtain** an access token for `alice` using the confidential client
+   `listings-api` (secret `listings-api-secret`) with the **password grant**.
+   → This is the token every later step sends to the API; you will reuse the
+   same call all day.
+2. **Decode** the `access_token` (base64url, the post-response script of
+   `Token for alice`) and **read** the payload claims.
+   → A JWT is not encrypted, only signed: anyone can read it. What protects it
+   is the signature, checked in Step 3b.
+3. **Confirm** the `refresh_token` is returned.
+   → Access tokens expire after a few minutes; the refresh token renews them
+   without asking for the password again (SPA, Step 7).
+4. **Read** the JWKS endpoint and confirm it serves the RS256 public key(s).
+   → These are the keys the API uses to verify signatures: the API never
+   needs a secret shared with Keycloak.
+5. **Try a bad password** and confirm it returns `400 invalid_grant`.
+   → The password is checked by Keycloak only; the API never sees it.
+
+### Expected behavior
+- The token **payload** carries: `iss` (= `http://localhost:8081/realms/listings`),
+  `sub` (a stable UUID), `aud` (contains `listings-api`; `account` too, for
+  the account console), `azp` (= `listings-api`),
+  `preferred_username`, `acr` (= `"1"`; `"silver"` after Step 8a), and
+  `realm_access.roles` **containing `seller`**.
+- A token for `carol` has **no** `realm_access` claim (no realm role).
+- A **`refresh_token`** is present (used to renew the access token).
+- The **JWKS** endpoint serves the **public key(s)** that verify the signature
+  (RS256) — this is what the API will use in Step 3b.
+- `basic`, `roles`, and `acr` are already **default client scopes** of
+  `listings-api`, so a plain request already gets `sub`, `realm_access`, and
+  `acr`.
+
+### Verify
+
+- [ ] Bruno, folder `Step 2 - Token and JWT`: every test is green (a bad password → **400** `invalid_grant`, not a 200)
+- [ ] You can name the claim the API reads for trust (`iss`), for permission (`realm_access.roles`), for ownership (`sub`)
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- The token request is a form (`application/x-www-form-urlencoded`), not JSON; the decode is in the post-response script of `Token for alice`, the claims in [`docs/verification.md` §6](docs/verification.md).
+- If you see **no** `realm_access` in the payload, the client is missing the **`roles`** scope — but it is already the default of `listings-api`, so the usual cause is using a **different** client (a public one) that lacks the scope.
+
+</details>
+
+---
+
+## Step 3a — Declare a resource server (no behavior change)   CORE
+
+**Outcome** — The TP1 API **declares itself as a Keycloak resource server**
+(oauth2-resource-server starter + `issuer-uri`) **without changing any
+behavior**: the app still boots on HTTP Basic, all core TP1 checklists still
+pass, and the JWKS endpoint is reachable. This is a **checkpoint, not a
+migration** — you are only *declaring the capability* for Step 3b.
+
+**Why this step** — Changing a dependency and changing behavior at the same
+time makes failures impossible to locate. You first add the capability with
+no effect, prove nothing regressed, and switch behavior in Step 3b.
+
+### Build it
+
+**In the TP1 repo (`../middleware-listings-tp`)**:
+
+1. **Add** `spring-boot-starter-oauth2-resource-server` to `pom.xml`.
+   → It brings the JWT decoder and the Bearer filter that Step 3b turns on.
+2. **Add** to `application.yml`, under
+   `spring.security.oauth2.resourceserver.jwt`: `issuer-uri:
+   http://localhost:8081/realms/listings` and `audiences: listings-api`.
+   → From the issuer, Spring finds the public keys and checks the `iss` claim
+   of every token: no decoder to write by hand. Without `audiences`, a token
+   issued by the same realm for **another** application would be accepted.
+3. **Leave** `SecurityConfig` and all Java classes **unchanged** — the filter
+   chain **still runs HTTP Basic**.
+   → This is the "no behavior change" part: any regression now comes from
+   items 1-2 only.
+
+### Expected behavior
+- The API **still boots**; the core TP1 checklists (1·2·3·5·6·8) **still pass**
+  (no regression).
+- `pom.xml` now contains
+  `spring-boot-starter-oauth2-resource-server`.
+- `application.yml` (or `application-dev.yml`) sets
+  `…oauth2.resourceserver.jwt.issuer-uri: http://localhost:8081/realms/listings`
+  and `…oauth2.resourceserver.jwt.audiences: listings-api`.
+- The JWKS endpoint for that issuer is reachable:
+  `GET http://localhost:8081/realms/listings/protocol/openid-connect/certs` →
+  **200** with a `keys` array.
+- A **Basic-auth** write (`POST /auth/register` then `POST /listings` with
+  `Authorization: Basic …`) **still returns `201`** — the behavior is
+  intentionally **unchanged**.
+
+### Verify
+
+- [ ] `grep -E "issuer-uri|audiences" "$TP1_DIR/src/main/resources/application"*.yml` → `http://localhost:8081/realms/listings` and `listings-api`
+- [ ] `cd "$TP1_DIR" && mvn clean verify` → green
+- [ ] TP1 collection (`../middleware-listings-tp/bruno/`), folders `Setup - accounts` then `Step 3 - Access rules`: every test is still green (HTTP Basic unchanged)
+- [ ] You can explain *why* the API fetches its public keys from `/protocol/openid-connect/certs` before validating any JWT
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- Spring Security 7.1 — *OAuth2 Resource Server → JWT*: <https://docs.spring.io/spring-security/reference/7.1/servlet/oauth2/resource-server/jwt.html>.
+- The JWKS URL is derived from `issuer-uri`: `{issuer}/protocol/openid-connect/certs`. In Docker mode the API cannot reach `localhost:8081`: the `JWK_SET_URI` env of README §0 points it to `keycloak:8080` instead.
+- If the app does not boot after adding the starter, look at the `NoSuchBeanDefinitionException` (or similar) — usually a conflicting `SecurityFilterChain` from TP1. Read the stack trace **before** touching code.
+
+</details>
+
+---
+
+## Step 3b — Switch to Bearer, drop the Basic path   CORE
+
+**Outcome** — The TP1 API **verifies Keycloak JWTs** (Bearer) and **stops
+using HTTP Basic**: a write with no / bad / forged token → **401**, a write
+with a valid `listings` JWT **gets through the security chain** (the TP1
+**422** on an invalid body proves it), and `GET /listings*` stays **public**.
+**No local password can authenticate anyone anymore** (BCrypt is off every
+request path) — **identity is centralised** and no local password is ever
+stored.
+
+**Why this step** — The API stops checking passwords and starts checking
+**signatures**. It no longer knows who the users are; it trusts any token
+signed by the issuer it was configured with, and only that issuer.
+
+### How it fits
+
+```mermaid
+flowchart TD
+    req(["request<br/>Authorization: Bearer #lt;jwt#gt;"]) --> f["<b>BearerTokenAuthenticationFilter</b> · item 1<br/><i>turned on by oauth2ResourceServer</i>"]
+    f --> dec["<b>JwtDecoder</b><br/><i>keys from JWKS (Step 3a)</i>"]
+    dec -- "invalid" --> e401["401"]
+    dec -- "valid: claims available" --> ctl["controller"]
+    ctl --> svc["service<br/><i>unchanged: still looks the caller up<br/>in app_user → 500 until Step 5</i>"]
+    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
+    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
+    class f todo
+    class e401 err
+```
+
+### Build it
+
+**In the TP1 repo (`../middleware-listings-tp`)** — on top of Step 3a:
+
+1. **Replace** the `httpBasic(...)` clause in `SecurityConfig` with
+   `.oauth2ResourceServer(jwt -> …)` on the protected **write** paths.
+   → Without it, the Bearer header is ignored and every write is still
+   checked as Basic, so a valid token gets a 401. The `seller` role mapping is
+   **Step 4's** job: this step only enforces "some valid bearer".
+   Until Step 4, protect the writes with **`authenticated()`**: TP1's
+   `hasRole("SELLER")` would answer **403** to every token, because the
+   default converter only produces `SCOPE_…` authorities. Step 4 puts
+   `hasRole("SELLER")` back.
+2. **Keep** `pom.xml` (both `spring-boot-starter-security` +
+   `spring-boot-starter-oauth2-resource-server`), `application.yml`
+   (`issuer-uri`), and the `UserServiceImpl` bean **unchanged** — but make
+   sure **no production request path** reads the BCrypt path anymore.
+   → The local identity is deleted in Step 5; until then it must not be
+   reachable, or a local password could still authenticate someone.
+3. **Change** the provided `config/OpenApiSecurityConfig.java`: the scheme
+   becomes `bearer` (`scheme = "bearer"`, `bearerFormat = "JWT"`) instead of
+   `basic`.
+   → Swagger UI builds its *Authorize* dialog from this scheme: left on
+   `basic`, it asks for a password the API no longer accepts.
+4. **(Optional)** `@Disabled` the TP1 Basic-auth tests
+   (`// TP1 Basic-auth tests — see TP2 Step 3b`).
+   → They send Basic credentials, which the API now rejects.
+5. **Rebuild + restart** (`cd "$TP1_DIR" && docker compose up -d --build
+   listings-api`), then run `Setup - tokens` again (fresh tokens) and the
+   folder of the `Verify` box.
+   → Tokens expire within minutes: an old token from Step 2 gives a 401 that
+   is not a bug.
+
+> **Checkpoint** — in Bruno, send `TP1 replay - CRUD` / `Create` alone
+> (alice's token, a **valid** body): **500**. Read
+> the error (the `detail` of the problem detail, or the API log): the service looks for a local user named after the `sub` claim,
+> e.g. `"detail": "<alice's sub>"` (`/auth/me` fails the same way). This is expected. The API now knows
+> the caller only by `sub`, and nothing stores a `sub` yet: Step 5 makes
+> `sub` the owner key. With an **invalid** body (`{}`), the same token gets
+> the TP1 **422**: validation runs before the service, so it shows that the
+> chain accepted the token.
+
+### Expected behavior
+- The security chain decides in this order; a token, when present, is
+  always checked, even on a public read:
+
+```mermaid
+flowchart LR
+    r(["request"]) --> t{"Bearer token<br/>present?"}
+    t -- "no" --> g{"GET /listings*?"}
+    g -- "yes" --> pub["200<br/><i>public, same as TP1</i>"]
+    g -- "no: a write" --> e1["401"]
+    t -- "yes" --> v{"signature, iss,<br/>aud = listings-api,<br/>exp valid?"}
+    v -- "no" --> e2["401<br/><i>also on a public GET</i>"]
+    v -- "yes" --> ok["chain passed<br/><i>claims available</i>"]
+    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
+    class e1,e2 err
+```
+
+- A write with a **valid `listings` JWT** passes the security chain: with an
+  invalid body it gets the TP1 **422**, not a 401; the claims (`sub`,
+  `realm_access.roles`) are available. A valid body fails (500) until Step 5
+  (Checkpoint above).
+- **No request authenticates with a local password**: the BCrypt bean may
+  exist, but **nothing calls it**. The service still reads `app_user` to find
+  the caller: Step 5 removes that.
+
+### Verify
+
+- [ ] Bruno, folder `Step 3b - Bearer validation`: every test is green (`GET /listings` with an invalid token → **401**: a token, when present, is always checked)
+- [ ] `grep -rn "httpBasic" "$TP1_DIR/src/main/java"` → **no hit**
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- Spring Security reference — same page as Step 3a.
+- In `SecurityConfig`, replace the `httpBasic(...)` clause with `.oauth2ResourceServer(jwt -> jwt.authenticationConverter(…))` — or the default `JwtAuthenticationConverter` + a custom `authoritiesMapper` for the `seller` role (that is **Step 4** territory, not this one).
+- The `BCryptPasswordEncoder` bean can stay as a bean (Spring does not use it anymore) or be removed.
+- `POST /auth/register` must no longer create an account: answer **400**, a problem detail whose `detail` says *"feature deprecated in TP2 — see Step 5"* (Step 5 deletes it). Do **not** let it hash a password into the `user` table — that would **reintroduce** a local password.
+- A token from another realm (`master`, Bruno `Token of another realm - 401`) already fails on the **signature** (`no matching key(s) found`), before `iss` is checked: `issuer-uri` matters when one key server signs for several issuers.
+- If you see a `401` with **no** `WWW-Authenticate: Bearer` hint, the `oauth2ResourceServer` config is probably **missing** on that request matcher.
+
+</details>
+
+---
+
+## Step 4 — Map claims to authorizations   CORE
+
+**Outcome** — **Authorization follows the identity**: a valid token with the
+`seller` role **passes the role check**, a token without it is **denied**
+(`401` no token / `403` wrong role), `GET /listings*` stays **public**, and a
+new `GET /auth/whoami` returns the **current claims**. The decision is taken
+**from the JWT only** — no local `user` table.
+
+**Why this step** — A valid token proves *who* is calling, not *what* they may
+do. Keycloak puts the roles in a claim with its own shape
+(`realm_access.roles`); Spring Security expects authorities named `ROLE_…`.
+This step is the translation between the two.
+
+### How it fits
+
+```mermaid
+flowchart TD
+    jwt(["valid JWT (Step 3b)"]) --> conv["<b>JwtAuthenticationConverter</b> · item 2<br/><i>realm_access.roles [seller] → authorities [ROLE_SELLER]</i>"]
+    conv --> authz["<b>authorizeHttpRequests</b> · item 2<br/><i>POST / PUT / DELETE /listings need the role</i>"]
+    authz -- "role missing" --> e403["403"]
+    authz --> ctl["<b>controller</b> · item 3<br/><i>GET /auth/whoami returns the claims</i>"]
+    ctl --> svc["service<br/><i>owner check: sub == listing.owner_sub (Step 5)</i>"]
+    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
+    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
+    class conv,authz,ctl todo
+    class e403 err
+```
+
+### Build it
+
+**In the TP1 repo (`../middleware-listings-tp`)**:
+
+1. **Keep** `GET /listings**` **`permitAll()`** (public reads unchanged).
+   → Switching to Bearer must not lock visitors out of browsing.
+2. **Require** a valid bearer **plus the `seller` role** on
+   `POST/PUT/DELETE /listings`: put TP1's `hasRole("SELLER")` back in place
+   of Step 3b's `authenticated()`. Map the role from the claim
+   (`realm_access.roles`), e.g. a custom `authoritiesMapper`
+   on the `.oauth2ResourceServer(jwt -> jwt.authenticationConverter(…))` chain.
+   Map each role to `ROLE_` + the role in **upper case** (`seller` →
+   `ROLE_SELLER`), so TP1's `hasRole("SELLER")` rules keep working.
+   → Spring's default converter reads the `scope` claim only: without the
+   mapping, no Keycloak role ever becomes an authority, and every role check
+   answers 403. Authority names are case-sensitive: `ROLE_seller` does not
+   match `hasRole("SELLER")`.
+3. **Expose** `GET /auth/whoami`: return the current claims
+   (`sub`, `preferred_username`, `realm_access.roles`); unauthenticated →
+   **401**.
+   → It shows what the API actually received, which is the fastest way to
+   debug a 403.
+
+### Expected behavior
+
+**The authorization contract** (the `PUT`/`DELETE` "own vs other" split is
+decided by `sub == listing.owner_sub` — that key is **introduced in Step 5**;
+this step states the **target** contract). In this step, verify what the
+**security chain** decides: anonymous 401, `carol` 403, `bob` / `alice` get
+through (422 on an invalid body), and `whoami` for everyone. The `201` /
+`PUT` / `DELETE` cells, and a `GET` that carries a token, need the owner key
+of Step 5: they are replayed there.
+
+| Client | GET list | POST | PUT own | PUT other | DELETE own |
+|---|---|---|---|---|---|
+| **Anonymous** | 200 | 401 | 401 | 401 | 401 |
+| **Authenticated, no `seller` role** (`carol`) | 200 | 403 | — | 403 | — |
+| **Seller (not owner)** (`bob`) | 200 | 201 | 403 | 403 | 403 |
+| **Seller (owner)** (`alice`) | 200 | 201 | 200 | — | 204 |
+
+A write (`POST`, `PUT`, `DELETE /listings`) is decided in this order; *chain
+passed* is the Step 3b check, *role seller* reads `realm_access.roles`,
+*owner* is `sub == listing.owner_sub` (public reads: Step 3b):
+
+```mermaid
+flowchart LR
+    w(["write"]) --> c{"chain<br/>passed?"}
+    c -- "no" --> e401["401"]
+    c -- "yes" --> r{"role<br/>seller?"}
+    r -- "no: carol" --> e403a["403<br/><i>security chain</i>"]
+    r -- "yes" --> o{"owner?<br/><i>Step 5</i>"}
+    o -- "no: bob" --> e403b["403<br/><i>service</i>"]
+    o -- "yes, or POST" --> ok["201 / 200 / 204"]
+    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
+    class e401,e403a,e403b err
+```
+
+Plus:
+- `GET /auth/whoami` returns the **current claims**; unauthenticated → `401`.
+- **No local `user` table** is required — the decision comes **from the JWT
+  only**.
+
+### Verify
+
+- [ ] Bruno, folder `Step 4 - Roles from the token`: every test is green (`carol` `POST /listings` → **403**, not 500: her token has no `realm_access` claim; the full matrix is replayed in Step 5)
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- `JwtAuthenticationConverter#setJwtGrantedAuthoritiesConverter` takes a function `Jwt → Collection<GrantedAuthority>`; `jwt.getClaimAsMap("realm_access")` reads the claim.
+- `carol`'s token has **no** `realm_access` claim at all: handle `null`, or her requests fail with a 500 instead of a 403.
+- The **ownership** rule (`sub == owner_sub`) stays in the **service layer** (exactly as TP1's "owner only" rule), but the comparison key is now the **`sub` claim**, not a local `user` id.
+
+</details>
+
+---
+
+## Step 5 — Refactor the data model (drop the local user)   CORE
+
+**Outcome** — The **single source of identity** is Keycloak: `listing` stores
+the creator's `sub` as **`owner_sub`** (instead of a local `user_id`), the
+whole local identity (`user` table, `User` entity, `UserRepository`,
+`UserService`, `/auth/register`) is **deleted**, ownership is
+`bearer.sub == listing.owner_sub`, and **all TP1 business rules still hold**
+(the TP1 checks replayed in Bruno).
+
+**Why this step** — Two sources of identity drift apart: a user deleted in
+Keycloak would still own listings through a local row. Once Keycloak is the
+only source, the API stores a **reference** to the user (`sub`), never a
+copy.
 
 ### How it fits
 
 ```mermaid
 flowchart LR
-    req(["POST /listings"]) --> ctl["<b>ListingController</b><br/>group C"] --> svc["<b>ListingService</b><br/>group C"] --> repo["ListingRepository<br/><i>provided</i>"] --> tbl[("<b>listing table</b><br/>group A")]
-    din["<b>ListingRequestDto</b><br/>group B"] -. "request body" .-> ctl
-    ctl -. "response body" .-> dout["<b>ListingResponseDto</b><br/>group B"]
-    repo --- ent["<b>Listing entity</b><br/>group A"]
-    din -. "invalid: 422<br/>malformed: 400" .-> adv["GlobalExceptionHandler<br/><i>provided</i>"]
+    req(["POST /listings<br/>Bearer, Steps 3b-4"]) --> ctl["controller<br/><i>reads jwt.sub</i>"]
+    ctl --> svc["<b>service</b> · group B<br/><i>create: owner_sub = sub<br/>PUT / DELETE: sub == owner_sub?</i>"]
+    svc --> col[("<b>listing.owner_sub</b> · group A<br/><i>new column</i>")]
+    subgraph gone["deleted · group C"]
+        loc["User, UserRepository, UserService<br/>/auth/register, /auth/me"]
+    end
+    old[("app_user<br/><i>stays, unused</i>")]
+    gone ~~~ old
     classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    class ctl,svc,tbl,din,dout,ent todo
+    classDef removed fill:#e5e7eb,stroke:#6b7280,stroke-dasharray:4 3,color:#111
+    class svc,col todo
+    class loc removed
 ```
 
 ### Build it
-
-**A. Storage — the table and its Java view**
-
-1. **Create** `src/main/resources/db/changelog/v1.0.2-listing.yaml`: one or
-   more `addColumn` changeSets on `listing`, with these columns:
-   - `title` (VARCHAR 120, not null)
-   - `description` (VARCHAR 2000)
-   - `price` (NUMERIC 10,2, not null)
-   - `category` (VARCHAR 32, not null)
-   - `creation_date` (TIMESTAMP, not null)
-   - `active` (BOOLEAN, not null, default `true`)
-   - `user_id` (BIGINT, not null)
-
-   → `ddl-auto: none`: Hibernate never creates columns. Without this file the
-   table has only `id` and the first insert fails.
-2. **Add** the `include` of `v1.0.2-listing.yaml` to `db.changelog-master.yaml`,
-   after `v1.0.1-identity.yaml`.
-   → Liquibase runs only the files listed in the master, in that order; a
-   file that is not included is silently ignored.
-3. **Complete** `domain/entity/Listing.java`:
-   - add the class fields matching the V1 columns;
-   - add `category` as an enum stored by name;
-   - map `owner` with the annotation `@ManyToOne` to the entity `User`, on
-     `user_id`;
-   - add fluent `with*` setters, as in `User`.
-
-   → The entity is how Java reads and writes the table. `owner` is what
-   Step 3 compares with the caller. An enum stored by position would change
-   meaning if someone reorders the enum `Category`.
-
-> **Checkpoint** — rebuild; the app starts, and Adminer, table `listing`,
-> *Show structure*, lists the 7 new columns.
-
-**B. Contract — what the client sends and sees**
-
-4. **Complete** `web/dto/ListingRequestDto.java`:
-   - the fields `title`, `description`, `price`, `category`, and an optional
-     `active`;
-   - one Jakarta validation annotation per rule of the 422 list in
-     *Expected behavior*.
-
-   → The annotations produce 422 before your code runs. A DTO separate
-   from the entity prevents a client from setting `id`, `owner`, or
-   `creationDate`.
-5. **Complete** `web/dto/ListingResponseDto.java`:
-   - the V1 fields `id`, `title`, `description`, `price`, `category`,
-     `creationDate`;
-   - a static factory method that builds the DTO from a `Listing` entity.
-
-   → Step 6b makes V1 and V2 responses differ; that is only possible if the
-   JSON comes from a DTO, not from the entity.
-
-**C. Endpoint — the rule and the HTTP call**
-
-6. **Implement** the method `create` in the interface `ListingService` and
-   the class `ListingServiceImpl`:
-   - replace the `Object dto` parameter with your request DTO;
-   - set the owner, `creationDate` (truncated to microseconds), and
-     `active = true`;
-   - save the listing and return it.
-
-   → Rules live in the service so that every endpoint, and V2 later, reuses
-   them. A PostgreSQL `TIMESTAMP` keeps microseconds: an untruncated
-   `Instant.now()` (nanoseconds on Linux) makes the response body of the
-   `POST` request differ from the one of the `GET` request of Step 2b.
-7. **Implement** the endpoint `POST /listings` in
-   `web/controller/ListingController.java`:
-   - a request body annotated with `@Valid`;
-   - the caller's id, resolved with the method `UserService.findByEmail`;
-   - **201**, a `Location` header, and the created listing
-     as body.
-
-   → The controller only translates HTTP. Without the annotation `@Valid` the
-   annotations of item 4 are never checked. `Location` is the URL of the new
-   resource: the client reads it there instead of building it.
-
-### Expected behavior
-
-| Method | Path | Success | Errors |
-|---|---|---|---|
-| POST | `/listings` | **201** + body + `Location` (URL of `/listings/{id}`) | 422, 400, 401 |
-
-- The V1 body contains exactly `id`, `title`, `description`, `price`,
-  `category`, `creationDate` (`description` is omitted when null).
-- Each error status code has one cause; all three are provided. Your DTO
-  decides when the 422 and the 400 happen:
-
-| Status | Cause | Raised by |
-|---|---|---|
-| **422** + `fields` | an invalid field (list below) | Jakarta validation, through `@Valid` |
-| **400** | a malformed JSON body, or an unknown `category` value (`"NONSENSE"`): a parse error, not a validation error | Jackson, while reading the body |
-| **401** | no or wrong credentials | the security chain |
-
-- The rules that answer 422:
-  - a blank title, or a title > 120 chars;
-  - a description > 2000 chars;
-  - `price ≤ 0`;
-  - a missing `price` or `category`.
-- Every error body is a problem detail (*Conventions*).
-
-### Verify
-
-- [ ] Bruno, folder `Step 2a - Create`: every test is green (the migration included)
-- [ ] Adminer, table `listing`, *Show structure*: the 7 V1 columns with the types of item 1
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-**Bruno**
-
-- Every request answers 401: run the folder `Setup - accounts` first (once
-  per fresh database).
-- An error about `{{baseUrl}}` or an invalid URL on every request: select the
-  environment `local` (top right).
 
 **A. Storage**
 
-- Liquibase `addColumn`:
-  <https://docs.liquibase.com/change-types/add-column.html>. Never edit
-  `v1.0-init.yaml` or `v1.0.1-identity.yaml`: they are already applied, and
-  Liquibase refuses to start when an applied changeSet changes.
-- The master already contains the `include` of item 2, commented out:
-  uncomment it.
-- The annotation `@Enumerated(EnumType.STRING)` stores `SPORTS`, not `5`.
-- `owner`: `@ManyToOne(fetch = FetchType.LAZY, optional = false)` with the
-  annotation `@JoinColumn(name = "user_id")`. A snake_case column needs the
-  annotation `@Column(name = "creation_date")`. `User.java` is a complete
-  example of the other annotations.
-- `price` is of type `BigDecimal`: a `double` cannot hold `350.00` exactly.
+1. **Add** a Liquibase changeSet (e.g. `v1.2-owner-sub.yaml`) on `listing`:
+   `addColumn` `owner_sub` (VARCHAR 255, **nullable**) and
+   `dropNotNullConstraint` on `user_id`. Do **not** drop `user_id` or
+   `app_user` (a cleanup changeSet is optional / bonus). Include it in
+   `db.changelog-master.yaml`.
+   → `owner_sub` is where the new owner key lives; nullable, because
+   listings created in TP1 have no `sub`. TP1 made `user_id` `NOT NULL`: a
+   listing created by a Keycloak user has no local user id, so without
+   relaxing the constraint every insert fails.
 
-**B. Contract**
+> **Checkpoint** — the app boots and Adminer (TP1 stack,
+> <http://localhost:8082>), table `listing`, *Show structure*, lists
+> `owner_sub`.
 
-- Jakarta validation annotations: `@NotBlank`, `@Size(max = …)`, `@NotNull`,
-  `@Positive`. The class `UserRequestDto` already uses the annotations
-  `@NotBlank` and `@Size`. Reference:
-  <https://jakarta.ee/specifications/bean-validation/3.1/apidocs/jakarta/validation/constraints/package-summary>
-- The response factory method follows `UserResponseDto.from(User)`.
+**B. Ownership by `sub`**
 
-**C. Endpoint**
+2. **Change** the ownership key: on **create**, set `owner_sub` from the
+   bearer's **`sub`** claim; on **PUT/DELETE**, ownership means
+   `bearer.sub == listing.owner_sub`.
+   → The local user id no longer exists for a Keycloak user: without this
+   change, the TP1 owner check compares against nothing and fails for
+   everyone.
 
-- `Instant.now().truncatedTo(ChronoUnit.MICROS)`.
-- The owner: load `User` with the method `UserRepository.findById`, or
-  the method `getReferenceById` to avoid a `SELECT`.
-- The caller: a controller parameter of type `Authentication`; its method
-  `getName()` returns the email.
-- `ServletUriComponentsBuilder.fromCurrentRequestUri().path("/{id}")` builds the
-  `Location` (absolute URL, without the query string: `?version=` is not
-  copied); `ResponseEntity.created(uri).body(dto)` answers **201** with it,
-  and replaces the annotation `@ResponseStatus` of the skeleton.
+**C. Remove the local identity**
+
+3. **Delete** the local identity from the TP1 code: the `User` entity, the
+   `owner` relation of `Listing`, `UserRepository`, `UserService`, the TP1
+   `AuthController` (`/auth/register`, `/auth/me`), and the
+   `UserDetailsService` / `DaoAuthenticationProvider` / `PasswordEncoder`
+   beans of `SecurityConfig` (**deleted, not just un-referenced**). Keep
+   `/auth/whoami` (Step 4). Update the tests that use `UserRepository`
+   (e.g. the TP1 smoke test), or they no longer compile.
+   → Code that is only un-referenced can be wired back by mistake; deleted
+   code cannot reintroduce a local password. The `SecurityConfig` beans
+   depend on `UserService`: the app does not start until they go too.
+4. **Keep** `/auth/register` and `/auth/me` **`permitAll()`** in
+   `SecurityConfig`.
+   → A request to a deleted endpoint raises `NoResourceFoundException`, which
+   the base class of `GlobalExceptionHandler` already maps to 404 (TP1).
+   Without `permitAll()`, the chain answers **401** to an anonymous client
+   before Spring MVC can answer 404.
+5. **Rebuild + verify** the whole TP1 rule-set with the Bruno folders
+   `TP1 replay - …` of this repo (the TP1 Java tests used Basic auth and
+   **do not apply** after Step 3b).
+   → Deleting the identity layer touches the service and the controller:
+   the TP1 rules (CRUD, V1/V2, metrics) are what could break.
+
+### Expected behavior
+- `listing` stores **`owner_sub`** = the `sub` claim of the creator.
+- The local identity **code** (`User`, `UserRepository`, `UserService`,
+  `/auth/register`, `/auth/me`) is **gone**; the `app_user` table stays in the
+  database, unused (no destructive migration).
+- On **create**, `owner_sub` = bearer's `sub`; on **PUT/DELETE**, ownership =
+  `bearer.sub == listing.owner_sub`.
+- The **TP1 business rules** — CRUD, V1/V2, versioning, metrics, ownership —
+  **still behave as before**.
+
+### Verify
+
+- [ ] Bruno, folder `Step 5 - Identity from the token`: every test is green (`POST /auth/register` → **404**, not 500)
+- [ ] Bruno, folders `TP1 replay - CRUD`, `TP1 replay - Access rules` (the full Step 4 matrix), `TP1 replay - Versioning`: every test is green
+- [ ] Adminer, table `listing`: the listing created by the folder has `owner_sub` = alice's `sub` and an empty `user_id`; the local identity `grep` finds nothing ([`docs/verification.md` §7](docs/verification.md))
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- Liquibase change types: `addColumn`, `dropNotNullConstraint` (with `columnDataType: BIGINT`). Do **not** run a `dropColumn` on `user_id` or a `dropTable` on `app_user` in the core: data in production is removed in a separate, later migration, once nothing reads it.
+- `mvn clean verify` is your **final net** — the TP1 starter smoke test does **not** need Keycloak; any optional tests that hit Keycloak are **not** part of the core checklist.
 
 </details>
 
 ---
 
-## Step 2b - Read a listing   CORE
+## Step 6 — 401 / 403 contracts   BONUS
 
-**Outcome** — The endpoint `GET /listings/{id}` answers the HTTP status code
-**200** (*OK*) and the listing, with the same body as the `POST` request that
-created it; an unknown id answers the status code **404** (*Not Found*).
+**Outcome** — As an **API client**, you get a **clear `401`** (no/bad token)
+*and* a **clear `403`** (right user, wrong role), both with a consistent
+**`WWW-Authenticate: Bearer realm="listings"`** hint on 401 — so your client
+can **react** (re-login, or "you cannot").
 
-**Why this step** — A missing resource is an error of the client's request (a
-`4xx` status code), not a failure of the server (`5xx`). This step sets the
-error pattern of the whole API:
-- the service throws a **domain exception** that says *what* went wrong,
-  with no HTTP in it;
-- the class `GlobalExceptionHandler` decides *which status* it becomes, once
-  for every endpoint.
+**Why this step** — A client must tell "log in again" (401) from "you are
+logged in but not allowed" (403) without parsing a message. The status code
+and the `WWW-Authenticate` header are that machine-readable signal.
 
-Who writes which error in `GlobalExceptionHandler`:
-- it extends Spring's class `ResponseEntityExceptionHandler`: the exceptions
-  raised by Spring MVC itself (unreadable body, wrong parameter, unknown
-  path, unsupported method or media type) are already mapped by this base
-  class, nothing to write;
-- the exceptions of **your** code need a handler of their own; without one
-  they reach the catch-all `@ExceptionHandler(Exception.class)`, which
-  answers 500.
+> **Not to be confused with Step 4.** Step 4 decides **who can do what**,
+> unchanged here. Step 6 only changes **who writes each refusal**, so that
+> every refusal is one problem detail and the 401 says where to log in:
 
-Steps 2c, 2d and 3 reuse this exception with no new handler.
+```mermaid
+flowchart LR
+    e401["401<br/><i>no, invalid, expired token</i>"] --> ep["<b>authenticationEntryPoint</b> · item 1<br/><i>+ WWW-Authenticate: Bearer realm=#quot;listings#quot;</i>"]
+    e403r["403, no seller role<br/><i>carol, security chain</i>"] --> adh["<b>accessDeniedHandler</b> · item 2"]
+    e403o["403, not the owner<br/><i>bob, service</i>"] --> geh["GlobalExceptionHandler<br/><i>TP1, unchanged</i>"]
+    e4xx["404 / 422"] --> geh
+    ep & adh & geh --> json(["one problem detail<br/>title, status, detail, instance"])
+    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
+    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
+    class ep,adh todo
+    class e401,e403r,e403o,e4xx err
+```
+
+### Build it
+
+**In the TP1 repo (`../middleware-listings-tp`)**:
+
+1. **Set the `WWW-Authenticate` response header** and a problem detail body
+   on 401, in `SecurityConfig`, through the resource server's
+   `authenticationEntryPoint`.
+   → By default the 401 has an **empty body** and a `WWW-Authenticate: Bearer …`
+   header **without** `realm`: the client cannot tell where to obtain a token,
+   and gets no error body.
+2. **Set** an `accessDeniedHandler` that writes a problem detail
+   (`application/problem+json`, like `GlobalExceptionHandler`) for the role
+   403.
+   → A 403 from the security chain (no `seller` role) has an empty body by
+   default; the 403 from the service (not owner) goes through
+   `GlobalExceptionHandler`. A client expects one shape.
+3. **Rebuild + verify** that 401, 403, and the public-read path all behave.
+   → `SecurityConfig` is shared by every path: a change for the 401 must
+   leave public reads and the Step 4 matrix as they were.
+
+### Expected behavior
+- A **401** on a protected write carries **both** a problem detail **and**
+  the header `WWW-Authenticate: Bearer realm="listings"`.
+- A **403** (valid bearer, but no `seller` role / not the owner) is a
+  problem detail with the **same members** in both cases.
+- A **public read** (`GET /listings`) without a token still returns **200** —
+  Step 6 must not break public reads.
+- **404 / 422** keep **exactly** the TP1 problem detail (the 409 left with
+  `/auth/register` in Step 5).
+- The full status-code matrix is the **Step 4** matrix — Step 6 only changes
+  *how* the 401 is phrased (the `WWW-Authenticate` header).
+
+### Verify
+
+- [ ] Bruno, folder `Step 6 - 401 and 403 contracts (bonus)`: every test is green
+- [ ] The role 403 (`carol`, security chain) and the owner 403 (`bob`, service) have the same members (tested by the last request of the folder)
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- `BearerTokenAuthenticationEntryPoint#setRealmName("listings")` adds the `realm` parameter; wrap it (or delegate to it) to also write the problem detail: build a `ProblemDetail` and write it with the `JsonMapper` bean, content type `application/problem+json`.
+- Spring Security 7 also adds `resource_metadata="…/.well-known/oauth-protected-resource"` (RFC 9728) to the header. That is expected: the contract only requires `Bearer realm="listings"`.
+- Test the role 403 with `carol`, the owner 403 with `bob`.
+
+</details>
+
+---
+
+## Step 7 — SPA wired to Keycloak   BONUS
+
+**Outcome** — As an **end user**, you can **log in through Keycloak** in a
+small web app and **list / create listings** **without typing JWTs by hand** —
+the real-user flow, end to end.
+
+**Why this step** — The password grant of Step 2 is for scripts. A browser
+application never sees the user's password: it redirects to Keycloak and
+receives a token back (authorization code + PKCE). This is the flow real users
+go through.
 
 ### How it fits
 
 ```mermaid
-flowchart LR
-    req(["GET /listings/{id}"]) --> ctl["<b>ListingController</b><br/>item 4"] --> svc["<b>ListingService</b><br/>item 3"] --> repo["ListingRepository<br/><i>provided</i>"]
-    svc -. "unknown id:<br/>ResourceNotFoundException" .-> adv["<b>GlobalExceptionHandler</b><br/>item 2"] --> e404["404"]
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
-    class ctl,svc,adv todo
-    class e404 err
+sequenceDiagram
+    autonumber
+    participant B as Browser: SPA :3000<br/>public client listings-spa
+    participant K as Keycloak :8081
+    participant A as listings-api :8080
+    B->>K: keycloak.init: redirect to the Keycloak login page
+    Note over K: alice logs in
+    K-->>B: redirect back with a code
+    B->>K: code + PKCE verifier (keycloak-js does it)
+    K-->>B: access token (JWT)
+    B->>A: fetch /listings, Authorization: Bearer jwt
+    A-->>B: 200, CORS allowed for :3000 (item 1)
 ```
 
 ### Build it
 
-1. **Create** `domain/exception/ResourceNotFoundException.java`.
-   → The service says "no such listing" in domain terms, without knowing
-   HTTP. Without it, the service can only return `null` and every caller has
-   to check it.
-2. **Add** to `web/advice/GlobalExceptionHandler.java` a handler that maps
-   the exception `ResourceNotFoundException` to **404**.
-   → An exception of your code has no status code: without this handler it
-   reaches the catch-all, which answers the status code **500**
-   (*Internal Server Error*).
-3. **Implement** the method `findById` in the interface `ListingService` and
-   the class `ListingServiceImpl`: an unknown id throws
-   `ResourceNotFoundException`.
-   → Step 3 adds the visibility rule here; the methods `update` and `delete`
-   load the listing through this method, so they inherit both 404 and that
-   rule.
-4. **Implement** the endpoint `GET /listings/{id}` in the class
-   `ListingController`.
-   → The controller converts the entity with the factory of Step 2a: the
-   response body of a `GET` request has the same shape as the one of a
-   `POST` request.
+> A **starter** is provided in `spa/` (keycloak-js + `fetch`) — see
+> `spa/README-spa.md`. This step re-uses the public client **`listings-spa`**
+> and the **code flow + PKCE** (different from the confidential `listings-api`
+> used by scripts in Step 2).
+
+1. **Enable CORS** on the TP1 API for the origin `http://localhost:3000`
+   (methods `GET`, `POST`, `PUT`, `DELETE`; header `Authorization`,
+   `Content-Type`) in `SecurityConfig`.
+   → The SPA (`:3000`) and the API (`:8080`) are two origins: without CORS,
+   the browser blocks every API call before your code sees it, even with a
+   valid token.
+2. **Read** the starter in `spa/` (`spa/README-spa.md`): `auth.js` imports
+   `keycloak-js` 26 from a CDN and runs the code flow + PKCE with the public
+   client `listings-spa`; `api.js` adds the Bearer header.
+   → A public client cannot keep a secret (its code runs in the browser);
+   PKCE is what replaces the secret.
+3. **Serve + open** the SPA, **log in** as `alice` / `secret` (redirect flow).
+   → The login page is Keycloak's, not yours: the SPA never handles the
+   password.
+4. **List** the listings with the `seller` token and **create** one; then
+   **log out** and confirm the session is cleared.
+   → The same API, the same rules as with Bruno: only the way the token is
+   obtained has changed.
 
 ### Expected behavior
-
-| Method | Path | Success | Errors |
-|---|---|---|---|
-| GET | `/listings/{id}` | **200** | 404, 400, 401 |
-
-- A `GET` request on the `Location` URL returned by the `POST` request of
-  Step 2a answers the same body, `creationDate` included.
-- Status code **404** for an unknown id: a problem detail whose `detail`
-  names the id.
-- Status code **400** for a non-numeric id (`/listings/abc`): provided by the
-  base class.
+- **Login** as `alice` / `secret` works (redirect flow, code + PKCE).
+- The **listing list loads** with the `seller` token (the API returns 200/201).
+- **Logout clears the session**.
 
 ### Verify
 
-- [ ] Bruno, folder `Step 2b - Read`: every test is green (the `GET` request follows the `Location` header of the `POST` request)
+- [ ] In the SPA, every line of *Expected behavior* is observed: login as `alice`, list and create, logout
 
 <details>
 <summary><strong>If you are stuck</strong></summary>
 
-- A domain exception extends the class `RuntimeException`, like the provided
-  exception `EmailAlreadyExistsException`; its message becomes the `detail`.
-- The handler follows the provided 409 one: a method annotated with
-  `@ExceptionHandler` that returns an object of the class `ProblemDetail` (the
-  method `ProblemDetail.forStatusAndDetail`). Do not put the annotation
-  `@ResponseStatus` on the exception: the domain would then depend on HTTP.
-  Reference:
-  <https://docs.spring.io/spring-framework/reference/7.0/web/webmvc/mvc-ann-rest-exceptions.html>
-- `findById` of a Spring Data repository returns an object of
-  type `Optional`:
-  its method `orElseThrow(...)` throws your exception.
-- The test *same body as the POST request* fails on `creationDate` only: the
-  truncation of Step 2a, item 6, is missing.
-- The request *Read through Location* fails with an invalid URL: the
-  `Location` header of Step 2a, item 7, is absent or does not point to the
-  listing.
+- A `CORS` error in the browser console (not an HTTP status) means item 1 is missing: `http.cors(…)` + a `CorsConfigurationSource` bean. With `cors(withDefaults())`, Spring Security only picks the bean named **`corsConfigurationSource`**: under another name, the preflight answers 200 **without** any `Access-Control-*` header. Reference: <https://docs.spring.io/spring-security/reference/7.1/servlet/integrations/cors.html>
+- `Invalid parameter: redirect_uri` on the Keycloak page: the SPA is not served from `http://localhost:3000` (or `:5500`), the origins allowed in `realm.json`.
+- keycloak-js reference: <https://www.keycloak.org/securing-apps/javascript-adapter>
 
 </details>
 
 ---
 
-## Step 2c - Update a listing   CORE
-
-**Outcome** — The seller replaces a listing with the endpoint
-`PUT /listings/{id}`, which answers the HTTP status code **200** (*OK*) and
-the updated listing; input is validated as on creation; an unknown id
-answers the status code **404** (*Not Found*).
-
-**Why this step** — A `PUT` request sends the whole listing and the server
-replaces the stored one: the same request sent twice gives the same result.
-Reusing the request DTO gives one set of rules for creation and update;
-reusing the method `findById` gives the 404 of Step 2b with no new code.
-
-### Build it
-
-1. **Implement** the method `update` in the interface `ListingService` and
-   the class `ListingServiceImpl`:
-   - return the updated entity `Listing` (the skeleton returns `void`);
-   - replace the `Object dto` parameter with your request DTO;
-   - load the listing with `findById`;
-   - replace `title`, `description`, `price`, `category`; change `active`
-     only when the request sends it.
-
-   → The controller answers with the new body, so it needs the updated
-   entity. Loading through `findById` gives 404, and in Step 3 the
-   visibility rule.
-2. **Implement** the endpoint `PUT /listings/{id}` in the class
-   `ListingController`, with a request body annotated with `@Valid`.
-   → Without the annotation `@Valid`, an update could store a blank title that
-   creation rejects.
-
-### Expected behavior
-
-| Method | Path | Success | Errors |
-|---|---|---|---|
-| PUT | `/listings/{id}` | **200** + updated body | 404, 422, 400, 401 |
-
-- A `PUT` request replaces `title`, `description`, `price`, `category`: a
-  field absent from the request is cleared (`description`) or rejected
-  (status code 422).
-- `active` is optional: absent means unchanged.
-- `id`, `creationDate`, and the owner never change.
-
-### Verify
-
-- [ ] Bruno, folder `Step 2c - Update`: every test is green
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- In a service method annotated with `@Transactional`, changes to a loaded
-  entity are written at commit (dirty checking); an explicit call to the
-  method `save` also works.
-- `active` of type `Boolean` (the wrapper class) in the request DTO: `null` means
-  "not sent".
-
-</details>
-
----
-
-## Step 2d - Delete a listing   CORE
-
-**Outcome** — The endpoint `DELETE /listings/{id}` answers the HTTP status
-code **204** (*No Content*) with no body; every endpoint then answers the
-status code **404** (*Not Found*) for this listing.
-
-**Why this step** — A success does not always carry a body: **204** says
-"done, nothing to return". In this API, deleting an unknown id is an error,
-not a silent success, so that a client can tell a typo from a deletion; other
-APIs answer 204 again, both choices exist.
-
-### Build it
-
-1. **Implement** the method `delete` in the interface `ListingService` and the
-   class `ListingServiceImpl`: load the listing with the method `findById`,
-   then delete it.
-   → Spring Data's method `deleteById` does nothing on an unknown id: without the
-   load, a typo gets 204.
-2. **Implement** the endpoint `DELETE /listings/{id}` in the class
-   `ListingController`, answering **204**.
-   → A `void` controller method answers the status code **200** with an
-   empty body; 204 has to be declared.
-
-### Expected behavior
-
-| Method | Path | Success | Errors |
-|---|---|---|---|
-| DELETE | `/listings/{id}` | **204**, no body | 404, 401 |
-
-- After the `DELETE` request, `GET /listings/{id}` → **404**,
-  and a second `DELETE` request → **404**.
-
-### Verify
-
-- [ ] Bruno, folder `Step 2d - Delete`: every test is green
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- The annotation `@ResponseStatus(HttpStatus.NO_CONTENT)` on the method, or
-  `ResponseEntity.noContent().build()`.
-
-</details>
-
----
-
-## Step 2e - Search listings   CORE
-
-**Outcome** — The endpoint `GET /listings` answers the HTTP status code
-**200** (*OK*) and one page of listings (20 by default),
-filtered by the optional `category` and `maxPrice`.
-
-**Why this step** — A collection endpoint never returns the whole table: the
-database filters and pages, and the page has a stable JSON shape that clients
-can rely on.
-
-### How it fits
-
-```mermaid
-flowchart LR
-    req(["GET /listings<br/>?category · maxPrice · page · size"]) --> ctl["<b>ListingController</b><br/>Pageable · item 3"] --> svc["<b>ListingService</b><br/>item 2"] --> repo["<b>ListingRepository</b><br/>one query · item 1"] --> db[("listing")]
-    ctl -. "Page of DTOs" .-> json["<b>{content, page}</b><br/>VIA_DTO · item 4"]
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    class ctl,svc,repo,json todo
-```
-
-### Build it
-
-1. **Add** to `domain/repository/ListingRepository.java` a paginated query
-   that applies the optional `category` and `maxPrice` filters.
-   → Filtering and paging in SQL: the database returns one page, not the
-   whole table for Java to sort through.
-2. **Add** the method `list` to the interface `ListingService` and implement
-   it in the class `ListingServiceImpl`: the two filters and a `Pageable`
-   object in, a page of listings out.
-   → The skeleton's interface has no list method; Step 3 adds the hidden
-   listings rule here.
-3. **Implement** the endpoint `GET /listings` in the class `ListingController`:
-   - a parameter of type `Pageable` with a default size of 20;
-   - the two optional filters;
-   - a page of response DTOs (instead of the skeleton's `List`).
-
-   → Without the parameter of type `Pageable`, the list has no paging and no
-   default size.
-4. **Annotate** the class `ListingsApplication` (or a `@Configuration` class) with
-   `@EnableSpringDataWebSupport(pageSerializationMode = VIA_DTO)`.
-   → Serializing Spring's class `PageImpl` as-is gives a JSON shape that may
-   change between versions (Spring logs a WARN). `VIA_DTO` gives the stable
-   `{content, page}` shape used in `Verify`.
-
-### Expected behavior
-
-| Method | Path | Success | Errors |
-|---|---|---|---|
-| GET | `/listings` | **200**, a page | 401 |
-
-- A page has the shape `{ "content": [...], "page": { "size", "number",
-  "totalElements", "totalPages" } }`.
-- The default `size` is 20; `?page=0&size=2` is honored.
-- `?category=SPORTS` and `?maxPrice=400` (inclusive) filter the list and
-  combine; a missing parameter applies no filter.
-
-### Verify
-
-- [ ] Bruno, folder `Step 2e - Search`: every test is green
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- Optional filters: one annotation `@Query` with `(:category IS NULL OR …)`
-  clauses, or a Spring Data `Specification`. Derived queries need one method
-  per filter combination. Reference:
-  <https://docs.spring.io/spring-data/jpa/reference/4.1/repositories/query-methods-details.html>
-- The annotation `@PageableDefault(size = 20)` on the parameter of type
-  `Pageable` sets the default.
-- The method `Page.map(ListingResponseDto::from)` converts the page without
-  losing its metadata.
-
-</details>
-
----
-
-## Step 3 - Access rules: public reads, owner-only writes, hidden listings   CORE
-
-**Outcome** — Anyone reads active listings without an account; only the
-**owner** updates or deletes, the others get the HTTP status code **403**
-(*Forbidden*); a hidden listing is visible to its owner only, and every read
-or write of it by someone else answers the status code **404** (*Not Found*).
-
-**Why this step** — Authentication answers *who are you*; authorization
-answers *what may you do*. They are checked in two different places, because
-the second one needs data (the listing's owner) that only the database has.
-
-### How it fits
-
-```mermaid
-flowchart LR
-    req(["request"]) --> sc["<b>security chain</b> · group A<br/><i>may anyone call this?</i>"]
-    sc -- "no credentials" --> e401["401"]
-    sc --> ctl["controller"] --> svc["<b>service</b> · group B<br/><i>may THIS caller touch THIS listing?</i>"]
-    svc -- "hidden" --> e404["404"]
-    svc -- "not owner" --> e403["403"]
-    svc --> repo["repository"]
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
-    class sc,svc todo
-    class e401,e403,e404 err
-```
-
-### Build it
-
-**A. Who may call an endpoint (security chain)**
-
-1. **Modify** the method `securityFilterChain` of `config/SecurityConfig.java`:
-   - permit anonymous `GET` requests on `/listings` and `/listings/**`;
-   - require the role `SELLER` for `POST`, `PUT`, `DELETE` requests on
-     `/listings/**`;
-   - keep the existing public endpoints.
-
-   → Today the rule `anyRequest().authenticated()` rejects every visitor with the
-   status code 401 (*Unauthorized*).
-2. **Modify** the same chain — make the session policy **stateless**.
-   → Basic resends the credentials on every request; a session only adds
-   server state and a `JSESSIONID` cookie nobody uses.
-
-> **Checkpoint** — in Bruno, folder `Step 3 - Access rules`, send
-> `Anonymous reads the list - 200` (no credentials → status code **200**)
-> and `No session cookie` (no `Set-Cookie` header).
-
-**B. What this caller may do on this listing (service)**
-
-3. **Modify** the class `ListingServiceImpl` — in the methods `update` and
-   `delete`, throw the exception `AccessDeniedException` when the caller is
-   not the owner.
-   → The security chain cannot know the owner without loading the listing;
-   the service has it.
-4. **Add** to the class `GlobalExceptionHandler` a handler that maps
-   `AccessDeniedException` to **403**, returning a problem
-   detail like the 404 handler of Step 2b.
-   → `AccessDeniedException` is not a Spring MVC exception: the base class
-   does not map it, and the catch-all turns it into the status code **500**.
-5. **Modify** the list and read paths (service + repository):
-   - exclude `active = false` listings unless the caller is their owner;
-   - a hidden listing read by a non-owner throws the exception
-     `ResourceNotFoundException`;
-   - `update` and `delete` load the listing through the same rule, before the
-     owner check.
-
-   → Status code **404**, not 403: a non-owner must not even learn that the
-   listing exists, not even by trying to write it.
-6. **Modify** the class `ListingController` — accept an anonymous caller on
-   the `GET` endpoints (caller id = `null`).
-   → The service needs to know there is no caller to apply item 5.
-
-### Expected behavior
-
-| Client | `GET /listings` | `GET /listings/{id}` active | `GET /listings/{id}` hidden | `POST` | `PUT` / `DELETE` own | `PUT` / `DELETE` other's |
-|---|---|---|---|---|---|---|
-| Anonymous | **200** | **200** | **404** | **401** | — | **401** |
-| bob (SELLER, not owner) | **200** | **200** | **404** | **201** | — | **403** (**404** if hidden) |
-| alice (SELLER, owner) | **200** | **200** | **200** | **201** | **200** / **204** | — |
-
-- The list returned to anonymous and to bob contains **no** hidden listing; the
-  list returned to alice contains her hidden listings.
-- A write is checked in this order; the first failing check gives the status:
-
-```mermaid
-flowchart LR
-    w(["PUT / DELETE<br/>/listings/{id}"]) --> a{"valid Basic<br/>credentials?"}
-    a -- "no" --> e401["401<br/><i>security chain</i>"]
-    a -- "yes" --> b{"listing exists and is<br/>visible to the caller?"}
-    b -- "no: unknown, or hidden<br/>and caller not owner" --> e404["404<br/><i>service</i>"]
-    b -- "yes" --> c{"caller is<br/>the owner?"}
-    c -- "no" --> e403["403<br/><i>service</i>"]
-    c -- "yes" --> ok["200 / 204"]
-    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
-    class e401,e403,e404 err
-```
-
-- `/auth/register`, `/actuator/health`, `/actuator/info`, `/actuator/metrics`,
-  `/v3/api-docs/**`, `/swagger-ui/**` stay public.
-- No response sets a `JSESSIONID` cookie.
-
-### Verify
-
-- [ ] Bruno, folder `Step 3 - Access rules`: every test is green (one request per cell of the table, the hidden listing, no session cookie)
-- [ ] Bruno, folders `Step 2a - Create` to `Step 2e - Search`: still green (they run as alice, the owner)
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- The method `requestMatchers(HttpMethod.GET, …)` restricts a rule to one HTTP
-  method; rules are evaluated top to bottom, first match wins. The method
-  `hasRole("SELLER")` adds the `ROLE_` prefix itself. Reference:
-  <https://docs.spring.io/spring-security/reference/7.1/servlet/authorization/authorize-http-requests.html>
-- The method `sessionManagement(…)` and `SessionCreationPolicy.STATELESS`.
-- Hidden listings in the list: a query with `active = true OR owner.id =
-  :callerId`.
-- With an anonymous caller, the controller parameter of type `Authentication`
-  is `null`.
-
-</details>
-
----
-
-## Step 4 - Content negotiation (JSON + XML)   BONUS
-
-**Outcome** — The same endpoints read and write `application/json` or
-`application/xml` according to the `Content-Type` and `Accept` headers; an
-unsupported type answers the HTTP status code **415** (*Unsupported Media
-Type*) or **406** (*Not Acceptable*); error bodies stay
-`application/problem+json`.
-
-**Why this step** — One resource, several representations: the client chooses
-the format, not the server. Clients in other languages or legacy systems can
-consume the API without an adapter, and the controller code does not change.
-The representation is part of the contract, though: a Java class name must
-not leak into it.
-
-### How it fits
-
-```mermaid
-flowchart LR
-    body(["request body"]) --> cin["<b>converter</b><br/>chosen by Content-Type<br/><i>JSON; XML after item 1</i>"] --> ctl["DTO → controller → DTO"] --> cout["<b>converter</b><br/>chosen by Accept<br/><i>JSON; XML after item 1</i>"] --> resp(["response"])
-    cin -. "no match" .-> e415["415"]
-    cout -. "no match" .-> e406["406"]
-    e415 & e406 --> adv["<b>GlobalExceptionHandler</b><br/><i>provided, base class</i>"]
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    classDef err fill:#fecaca,stroke:#b91c1c,color:#111
-    class cin,cout todo
-    class e415,e406 err
-```
-
-### Build it
-
-**A. A second converter**
-
-1. **Add** the Jackson 3 XML dependency to `pom.xml` (block in
-   [`README.md`, "Dependencies added during the TP"](README.md); the why is in
-   Appendix B), then rebuild.
-   → Spring Boot registers the XML converter only when the Jackson XML module
-   is on the classpath.
-
-> **Checkpoint** — Bruno, request `Read as XML` of the folder `Step 4`: status
-> code 200 and an XML body whose root element is `<ListingResponseDto>`; its
-> last test, about `<listing>`, stays red until item 2.
-
-**B. A contract, not a class name**
-
-2. **Annotate** the class `ListingResponseDto` so that its XML root element is
-   `<listing>`.
-   → By default the root element is the class name: renaming the class, or
-   returning the V2 DTO of Step 6b, would change the XML that clients parse.
-   The JSON has no root element, so it does not change.
-
-### Expected behavior
-
-| Request | Status | Response body |
-|---|---|---|
-| `POST /listings`, `Content-Type: application/json` | **201** | JSON |
-| `POST /listings`, `Content-Type: application/xml` | **201** | JSON by default; XML with `Accept: application/xml` |
-| `GET /listings/{id}`, `Accept: application/xml` | **200** | XML |
-| `GET /listings/{id}`, `Accept: application/json` | **200** | JSON |
-| `POST /listings`, `Content-Type: application/octet-stream` | **415** | problem detail |
-| `GET /listings/{id}`, `Accept: text/csv` | **406** | problem detail |
-| `GET /listings/999999`, `Accept: application/xml` | **404** | problem detail |
-
-- Both formats carry the same field names and values; XML element names are
-  the Java property names (`<title>`, `<price>`).
-- The XML root element of a listing is `<listing>`, in V1 and in V2 (the V2
-  DTO inherits it). The root name of a request is ignored. A page keeps the
-  name Spring gives it (`<PageImpl>`).
-- Error bodies stay `application/problem+json`, for an XML or a `text/csv`
-  client too. The status codes 415 and 406 come from the base class of
-  `GlobalExceptionHandler`: no handler to write.
-
-### Verify
-
-- [ ] Bruno, folder `Step 4 - JSON and XML (bonus)`: every test is green, the `Content-Type` of each response included
-- [ ] `grep -n "dataformat-xml" pom.xml` → one `tools.jackson.dataformat` dependency, no `<version>`
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- Spring Boot 4 uses **Jackson 3**: the XML module is
-  `tools.jackson.dataformat:jackson-dataformat-xml`. The Jackson 2 artifact
-  (`com.fasterxml.jackson.dataformat`) is **not** picked up by Boot 4's
-  auto-configuration.
-- An XML request answered with **415**: the module is missing, or it is the
-  Jackson 2 one.
-- The annotation `@JacksonXmlRootElement(localName = …)`, from the package
-  `tools.jackson.dataformat.xml.annotation` (Jackson 3; the Jackson 2 one is
-  in `com.fasterxml.jackson.dataformat.xml.annotation` and is ignored).
-- Reference:
-  <https://docs.spring.io/spring-boot/4.1/reference/web/servlet.html>
-
-</details>
-
----
-
-## Step 5 - Schema evolution (V2 columns)   CORE
-
-**Outcome** — The `listing` table has 7 new nullable columns, added by one
-**additive** Liquibase changelog; existing data and the V1 API are unchanged.
-
-**Why this step** — In production the database is shared by running clients
-and already holds data: you cannot drop and recreate it. Schema changes are
-shipped as small, additive migrations, separately from the API changes that
-use them (Step 6b).
-
-### Build it
-
-1. **Create** `src/main/resources/db/changelog/v1.1-v2-fields.yaml`: one
-   `addColumn` changeSet on `listing`, with these columns, all nullable:
-   - `negotiable` (BOOLEAN)
-   - `street_address` (VARCHAR 255)
-   - `city` (VARCHAR 100)
-   - `postal_code` (VARCHAR 20)
-   - `country` (VARCHAR 100)
-   - `latitude` (DOUBLE)
-   - `longitude` (DOUBLE)
-
-   → These are the columns V2 needs. They are nullable because existing rows
-   have no value for them: a `NOT NULL` column would make the migration fail
-   on a non-empty table.
-2. **Add** its `include` to `db.changelog-master.yaml`, **after**
-   `v1.0.2-listing.yaml` (replace the commented line).
-   → Order matters: the changeSets run in the order of the master.
-3. **Modify** `domain/entity/Listing.java` — map the 7 attributes
-   (`negotiable`, `streetAddress`, `city`, `postalCode`, `country`, `latitude`,
-   `longitude`) with fluent setters.
-   → Step 6b reads and writes them. The V1 DTOs do not expose them, so the V1
-   API does not change.
-4. **Rebuild** and restart **without** `down -v`.
-   → This is the actual test of an additive migration: it runs on the data
-   you created in Steps 1-3, and that data survives.
-
-### Expected behavior
-
-- At startup, Liquibase walks the master in order and applies only what
-  `databasechangelog` does not list yet:
-
-```mermaid
-flowchart LR
-    subgraph applied["already applied: skipped"]
-        f1["v1.0-init.yaml"] --> f2["v1.0.1-identity.yaml"] --> f3["v1.0.2-listing.yaml<br/><i>Step 2a</i>"]
-    end
-    subgraph pending["new: applied"]
-        f4["<b>v1.1-v2-fields.yaml</b><br/><i>Step 5</i>"]
-    end
-    m(["db.changelog-master.yaml"]) --> f1
-    f3 --> f4
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    class f4 todo
-```
-
-- Rows created before the migration have `NULL` in the 7 new columns.
-- No existing column is modified or dropped.
-- The V1 API answers exactly as before: no new field in any response.
-
-### Verify
-
-- [ ] Bruno, folder `Step 5 - V2 columns`: every test is green
-- [ ] Adminer, table `listing`, *Show structure*: the 7 new columns, all nullable
-- [ ] Restart on the existing data, then the Bruno folders `Step 2a` to `Step 3` are still green ([`docs/verification.md` §2](docs/verification.md))
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- An attribute mapped in the entity without its Liquibase column fails at the
-  first query (`ddl-auto: none`).
-- Column names are snake_case (`street_address`); the annotation `@Column(name
-  = …)` maps them to the camelCase attributes.
-- A mistake in an applied changeSet is fixed by a **new** changeSet, never by
-  editing the old one.
-
-</details>
-
----
-
-## Step 6a - Version routing and deprecation   CORE
-
-**Outcome** — The query parameter `?version=V1|V2` selects the version
-(default V1); V1 responses announce their deprecation; `?version=V99` answers
-the HTTP status code **400** (*Bad Request*).
-
-**Why this step** — An API cannot change its contract under existing clients.
-Versioning lets V1 clients keep working, unchanged, while V2 adds fields; the
-deprecation headers tell V1 clients, in a machine-readable way, when V1 ends.
-
-### Build it
-
-1. **Implement** `config/ApiVersioningConfig.java`: override the method
-   `configureApiVersioning(ApiVersionConfigurer)` with
-   - the version read from the query parameter `version`;
-   - the supported versions `1` and `2`;
-   - the default version `1`.
-
-   → This tells Spring where to read the version and what to do without one.
-   Default `1` means existing clients, which send no parameter, keep the V1
-   contract.
-2. **Configure** in the same method a deprecation handler for version `1`:
-   - deprecation date `2026-01-01T00:00:00Z`;
-   - sunset date `2027-01-01T00:00:00Z`.
-
-   → It produces the `Deprecation` and `Sunset` headers; without it, V1
-   clients get no warning before V1 is removed.
-3. **Add** to the class `GlobalExceptionHandler` a handler for Spring's
-   exception `InvalidApiVersionException` that adds the member
-   `availableVersions` to the problem detail.
-   → The base class already answers **400**, but the client does not learn
-   which versions exist. An extra member is how RFC 9457 carries data that
-   is specific to one error.
-
-### Expected behavior
-
-| Request | Version served |
-|---|---|
-| no `version` parameter | V1 |
-| `?version=V1`, `?version=v1`, `?version=1` | V1 |
-| `?version=V2`, `?version=v2`, `?version=2` | V2 (same body as V1 until Step 6b) |
-| `?version=V99` | **400**, problem detail with `"availableVersions":["V1","V2"]` |
-
-- Every V1 response carries:
-  - `Deprecation: @1767225600` (RFC 9745, the deprecation date as epoch
-    seconds);
-  - `Sunset: Fri, 1 Jan 2027 00:00:00 GMT` (RFC 8594).
-- V2 responses carry neither.
-- Non-versioned endpoints (`/auth/*`) resolve to the default version and may
-  carry the same headers; this is expected.
-
-### Verify
-
-- [ ] Bruno, folder `Step 6a - Versioning`: every test is green (`Unknown version - 400`: `?version=V99` → **400**, a problem detail with `availableVersions`)
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- Spring Framework 7 has **native** API versioning: the default version and
-  the 400 on an unsupported version come with the configuration; you do not
-  write a filter. Reference:
-  <https://docs.spring.io/spring-framework/reference/7.0/web/webmvc-versioning.html>
-- The default version parser accepts an optional `v`/`V` prefix: `V2` is parsed
-  as `2.0.0`.
-- Deprecation headers: the class `StandardApiVersionDeprecationHandler`
-  (`org.springframework.web.accept`) and its method `configureVersion("1")`.
-- Map Spring's `InvalidApiVersionException`, not a class of your own with the
-  same name. It implements the interface `ErrorResponse`: its method
-  `getBody()` returns the problem detail Spring built, and the method
-  `setProperty(...)` adds a member. A handler for this exact class wins over
-  the inherited one.
-
-</details>
-
----
-
-## Step 6b - The V2 contract   CORE
-
-**Outcome** — V2 exposes `negotiable` to everyone and the private fields to
-the owner only; a V1 write never erases V2 data; two OpenAPI documents are
-published.
-
-**Why this step** — A new version is a new contract on the same business
-rules: only the DTOs change. Old and new clients share the data, so a V1
-client must never destroy what a V2 client wrote.
+## Step 8a — Levels of authentication: the step-up flow   BONUS
+
+**Outcome** — The login flow is reworked **purely in Keycloak**: a normal
+login asks for the password and gives `acr: "silver"`; the flow has a second
+level, `gold`, ready for a stronger factor. No Java.
+
+**Why this step** — Centralising identity means a security policy (MFA,
+passkeys) changes in one place, for every application, with no code change in
+the API. The token tells the API *how strongly* the user logged in, so an API
+can demand a stronger login for a sensitive action by reading one claim.
 
 ### How it fits
 
 ```mermaid
 flowchart TD
-    req(["GET /listings?version=2"]) --> ver["<b>Spring versioning</b> · ApiVersioningConfig, Step 6a<br/><i>reads ?version, default 1, unknown → InvalidApiVersionException<br/>adds Deprecation / Sunset to V1 responses</i>"]
-    ver -- "version 1" --> v1["<b>ListingController</b><br/>method declared version = #quot;1#quot;<br/><i>V1 DTOs (Step 2a)</i>"]
-    ver -- "version 2" --> v2["<b>ListingController</b><br/>method declared version = #quot;2#quot;<br/><i>V2 DTOs: private fields null for non-owners</i>"]
-    v1 & v2 --> svc["<b>ListingService</b><br/><i>same rules for both versions</i>"]
+    req(["authorization request<br/>acr_values absent, or = gold"]) --> flow["<b>browser-stepup</b><br/><i>bound as the realm browser flow</i>"]
+    flow -- "ALTERNATIVE" --> cookie["<b>Cookie</b><br/><i>SSO session, if its level is enough</i>"]
+    flow -- "ALTERNATIVE" --> forms["<b>stepup-forms</b>"]
+    forms -- "CONDITIONAL" --> l1["<b>loa1</b><br/>REQUIRED: Condition - Level of Authentication, level 1<br/>REQUIRED: Username Password Form"]
+    forms -- "CONDITIONAL" --> l2["<b>loa2</b><br/>REQUIRED: Condition - Level of Authentication, level 2<br/>REQUIRED: WebAuthn Authenticator"]
+    tok(["token: acr = name of the level reached<br/>silver = 1, gold = 2"])
+    cookie & l1 & l2 -.-> tok
     classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    class v2 todo
+    class flow,cookie,forms,l1,l2 todo
 ```
 
 ### Build it
 
-**A. The V2 contract**
+In the admin console of the realm `listings` (no Java):
 
-1. **Create** the V2 DTOs (or extend the V1 ones):
-   - the V2 request adds `negotiable`, `streetAddress`, `city`, `postalCode`,
-     `country`, `latitude`, `longitude`;
-   - the V2 response adds the same fields and `active`;
-   - the V2 response factory leaves the private fields `null` for a non-owner.
-
-   → The difference between versions is a difference of contract, so it lives
-   in the DTOs. A `null` field is dropped from the JSON (`non_null` in
-   `application.yml`), which is how non-owners do not see private fields.
-2. **Modify** the class `ListingController` — declare each endpoint for
-   version `1` and version `2` (`version` attribute of the mapping
-   annotations), in one controller or two.
-   → This is how Spring routes `?version=2` to the V2 method.
-3. **Modify** the class `ListingServiceImpl` — a V1 write never modifies the
-   V2 columns.
-   → A V1 client does not know the V2 fields exist. If its `PUT` requests
-   erased them, old clients would destroy the data of new ones.
-
-> **Checkpoint** — as alice, a `GET /listings/{id}?version=V2` request → the
-> body has `active`.
-
-**B. Documentation**
-
-4. **Create** `config/OpenApiConfig.java` with two springdoc `GroupedOpenApi`
-   beans:
-   - group `listings-v1`, title `Listings API V1`;
-   - group `listings-v2`, title `Listings API V2`.
-
-   → One document per contract: V1 and V2 client developers each read only
-   their own version.
+1. **Map** ACR names to levels — *Realm settings → General → ACR to LoA
+   Mapping*: `silver` → `1`, `gold` → `2`.
+   → Without the mapping, `acr` stays a bare number and a client cannot ask
+   for a level by name.
+2. **Create** the flow `browser-stepup` with the structure of the diagram: a
+   `Cookie` alternative and a `stepup-forms` sub-flow (flow aliases are unique
+   in a realm: the built-in `browser` flow already has a `forms` sub-flow)
+   holding two conditional
+   sub-flows, `loa1` (password) and `loa2` (WebAuthn), each guarded by a
+   *Condition - Level of Authentication* (level 1, then level 2; max age `0`
+   for level 2).
+   → The conditions make the WebAuthn step run **only** when level 2 is
+   requested: a normal login stays password-only, and users without an
+   authenticator are not locked out.
+3. **Bind** `browser-stepup` as the realm's **browser flow**.
+   → The password grant used by scripts goes through the *direct grant* flow,
+   not the browser flow: the tokens of Bruno never get a WebAuthn step. Their `acr`
+   does change, from `"1"` to `"silver"`: the *ACR to LoA mapping* is a realm
+   setting. The API does not read `acr`, so Steps 2-6 still pass.
 
 ### Expected behavior
+- With the mapping configured, a password login gives `acr: "silver"`
+  (before the mapping, the same login gave `acr: "1"`).
+- `bob` (no authenticator) logs in normally, `acr: "silver"`.
+- Tokens obtained with the password grant (Bruno, Steps 2-6) never go
+  through the step-up flow; their `acr` reads `"silver"`.
+- No change in the Java code.
 
-| Field | V1, anyone | V2, anonymous or non-owner | V2, owner |
-|---|:--:|:--:|:--:|
-| `id`, `title`, `description`, `price`, `category`, `creationDate` | ✓ | ✓ | ✓ |
-| `negotiable` | — | ✓ | ✓ |
-| `active`, `streetAddress`, `city`, `postalCode`, `country`, `latitude`, `longitude` | — | — | ✓ |
+### Verify
 
-- The V2 `POST` and `PUT` endpoints accept the V2 fields. What each `PUT`
-  request writes:
+- [ ] Admin console: the realm browser flow is `browser-stepup`; *ACR to LoA Mapping* has `silver` = 1 and `gold` = 2
+- [ ] Login without `acr_values` → token `acr: "silver"`
+
+<details>
+<summary><strong>If you are stuck</strong></summary>
+
+- Keycloak's step-up guide (the structure above follows it): <https://www.keycloak.org/docs/latest/server_admin/index.html#_step-up-flow>
+
+</details>
+
+---
+
+## Step 8b — A second factor (WebAuthn) and a reproducible realm   BONUS
+
+**Outcome** — `alice` registers a WebAuthn authenticator (passkey); a client
+that asks for more (`acr_values=gold`) gets a WebAuthn step on top of the
+password (`acr: "gold"`); the whole policy survives a fresh stack through an
+export of the realm.
+
+**Why this step** — A client asks for a level, Keycloak decides how to reach
+it, and the API only reads the result. A policy clicked in a console is not
+delivered until it is exported and versioned with the code.
+
+### Build it
+
+1. **Register** a WebAuthn authenticator for `alice`: set the required action
+   *Webauthn Register* on her account, then log in once (SPA or account
+   console).
+   → The level 2 step needs a credential to check; the required action makes
+   Keycloak ask for it right after the password.
+2. **Request** level 2: log in with `acr_values=gold` in the authorization
+   request, and read `acr` in the token.
+   → This is how a client asks for a stronger login; the API only reads the
+   resulting claim.
+3. **Export** the realm and **re-import** it on a fresh stack (Appendix C).
+   → A policy clicked in a console disappears with `docker compose down -v`;
+   exported, it is versioned with the code.
+
+### Expected behavior
+- A login that asks for level 2:
 
 ```mermaid
-flowchart LR
-    v1(["PUT ?version=1"]) -- "replaces" --> c1
-    v2(["PUT ?version=2"]) -- "replaces" --> c1
-    v2 -- "updates present fields<br/>(absent or null = unchanged)" --> c2
-    v1 -. "never touches" .-> c2
-    subgraph row["listing row"]
-        c1["V1 columns<br/>title, description, price, category<br/><i>active: unchanged if absent</i>"]
-        c2["V2 columns<br/>negotiable, street_address, city,<br/>postal_code, country, latitude, longitude"]
-    end
+sequenceDiagram
+    actor U as alice
+    participant C as SPA
+    participant K as Keycloak
+    C->>K: authorization request, acr_values=gold
+    K->>U: password form (or SSO cookie: proves level 1 only)
+    K->>U: WebAuthn authenticator (level 2)
+    K-->>C: token, acr: gold
+    Note over C,K: bob (no authenticator) still logs in at level 1, acr: silver
 ```
 
-- Pagination, filters, ownership (status code 403), and hidden listings
-  (status code 404) behave the same in V1 and V2.
-- `/v3/api-docs/listings-v1` and `/v3/api-docs/listings-v2` return two
-  documents with distinct titles; each lists only its own version's operations.
-  The ungrouped `/v3/api-docs` merges both (V2 operations override V1 ones on
-  the same path): use the group URLs.
+- After `docker compose down -v` and the re-import of Appendix C, the flow,
+  the mapping, and `alice`'s WebAuthn credential are back.
 
 ### Verify
 
-- [ ] Bruno, folder `Step 6b - V2 contract`: every test is green (the V1 update that keeps the address included)
-- [ ] Swagger UI, list *Select a definition*: the two groups `listings-v1` and `listings-v2`, each with its own operations
+- [ ] `alice`'s credentials list `password` and `webauthn` (admin console → Users → alice → Credentials)
+- [ ] Login with `acr_values=gold` → WebAuthn prompt, token `acr: "gold"`
+- [ ] Appendix C: export, `docker compose down -v`, re-import → the realm browser flow is `browser-stepup` again
 
 <details>
 <summary><strong>If you are stuck</strong></summary>
 
-- Declare mappings with `version = "1"` and `version = "2"`.
-- springdoc: V1 and V2 share the **same paths**, so the method `pathsToMatch`
-  cannot separate them. Use the methods `addOpenApiMethodFilter` (inspect the
-  mapping's `version`) and `addOpenApiCustomizer` (set the title). Reference:
-  <https://springdoc.org/#groups>
+- `acr` (Authentication Context Class Reference) is the OIDC claim describing *how strongly* the subject was authenticated; `acr_values` (or the `claims` parameter) is how a client requests a level. keycloak-js passes it with `kc.login({ acr: { values: ["gold"], essential: true } })`.
+- WebAuthn needs a secure context: `http://localhost` qualifies, a LAN IP over plain HTTP does not.
+- A test browser without a security key: Chrome DevTools → *More tools → WebAuthn* → enable a virtual authenticator.
+- (Out of scope, "to go further"): a **custom authenticator Provider** in Java imported into Keycloak — mention it, do **not** build it in this TP.
 
 </details>
 
 ---
 
-## Step 7 - Geolocation (GPS enrichment)   BONUS
+## Bonus (start only when the core `Verify` sections are green)
 
-**Outcome** — A V2 `POST` or `PUT` request with a `streetAddress` resolves
-`latitude` / `longitude` through Nominatim; when Nominatim fails or is slow,
-the write still succeeds within the timeouts, with null coordinates and a WARN
-log line.
-
-**Why this step** — Calling an external service makes your API depend on
-something you do not control. You learn to isolate that dependency behind an
-interface, to bound its cost (timeout), and to degrade gracefully when it
-fails.
-
-### How it fits
-
-```mermaid
-flowchart TD
-    svc["<b>ListingServiceImpl</b>"] -- "error, timeout (3 s),<br/>or no result" --> fb["WARN log<br/>null coordinates<br/>save anyway"]
-    svc --> port["<b>GeocodingPort</b><br/><i>interface, yours</i>"]
-    ad["<b>NominatimGeocodingAdapter</b><br/><i>RestClient, timeouts</i>"] -. "implements" .-> port
-    mock["in tests:<br/>a mock of the port"] -. "implements" .-> port
-    ad -- "HTTP" --> nom(["Nominatim"])
-    classDef todo fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#111
-    class svc,port,ad,fb todo
-```
-
-### Build it
-
-1. **Create** a port `application/port/GeocodingPort.java` — one method that
-   takes an address and returns optional coordinates.
-   → The service depends on this interface, not on Nominatim: tests mock it,
-   and another geocoder would be one new adapter, with no service change.
-2. **Create** an adapter, e.g.
-   `infrastructure/geo/NominatimGeocodingAdapter.java`:
-   - an instance of the class `RestClient` on `listings.geo.endpoint`;
-   - connect and read timeouts from `listings.geo.timeout-ms`;
-   - a `User-Agent` header naming the app;
-   - the call `GET /search?format=json&limit=1&q={address}` (Appendix A).
-
-   → Without timeouts, a slow Nominatim blocks the request thread far beyond
-   3 s. The `User-Agent` is required by Nominatim's usage policy.
-3. **Modify** the class `ListingServiceImpl`, on a V2 `POST` or `PUT` request
-   with a non-blank `streetAddress`:
-   - call the port and store the result (it replaces any `latitude` /
-     `longitude` sent in the same request);
-   - on failure or no result, log a WARN with the address and the reason,
-     store `null` coordinates, and continue.
-
-   → Geocoding enriches the listing; it is not a condition for saving it. Its
-   failure must not fail the update. The WARN is the only trace for the
-   operator.
-
-### Expected behavior
-
-| Situation | Status | Coordinates | Log |
-|---|---|---|---|
-| Address found by Nominatim | **200** / **201** | set | — |
-| Nominatim error, timeout, or empty result | **200** / **201** | `null` | one WARN with address and reason |
-| No `streetAddress` in the request | **200** / **201** | from the request (`PUT`: unchanged if absent); no outbound call | — |
-
-- Maximum delay added to the response (`timeout-ms: 3000`):
-  - a Nominatim that accepts the connection and never answers: about 3 s
-    (read timeout);
-  - an unreachable Nominatim: about 3 s (connect timeout).
-
-### Verify
-
-- [ ] `grep -n "Timeout" src/main/java/com/app/listings/infrastructure/geo/*.java` → connect and read timeouts set from the property
-- [ ] Bruno, folder `Step 7 - Geolocation (bonus)`: every test is green (real Nominatim)
-- [ ] With the slow geocoder of [`docs/verification.md` §3](docs/verification.md): Bruno, folder `Step 7 - Geolocation timeout (bonus, needs slow-geo)`, every test is green (status code 200 in less than 4 s, no coordinates), and one WARN with `Read timed out` in the logs
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- The method `RestClient.builder()` with a `SimpleClientHttpRequestFactory`
-  (methods `setConnectTimeout`, `setReadTimeout`). Reference:
-  <https://docs.spring.io/spring-framework/reference/7.0/integration/rest-clients.html>
-- The response is a JSON **array**; `lat` / `lon` are **strings** (Appendix A).
-- Catch the exception `RestClientException` around the call.
-- Optional extension: retry failed enrichments later (retry with backoff, a
-  re-sync endpoint, or a pending queue). Document the choice in the README.
-
-</details>
+- **Refresh**: the SPA / client renews the access token with the
+  `refresh_token` before it expires.
+- **Multi-client**: one identity realm serves both `listings-api` (script)
+  and `listings-spa` (browser) — keep both working from the same realm.
+- **Logout**: front-channel logout + Keycloak session invalidation.
+- **Admin role**: a user with the realm `admin` sees a `GET /listings` count
+  or other admin-only endpoint; a seller does not (403).
+- **Introspection**: the API validates a token via the OIDC **introspection
+  endpoint** instead of (or in addition to) local JWT verification.
 
 ---
 
-## Step 8 - Metrics   CORE
+## Step 9 — Final Integration   DELIVERY
 
-**Outcome** — The Micrometer counter `listings.creations` is readable at
-`/actuator/metrics/listings.creations` from startup and increases by 1 on every
-successful listing creation.
+**Outcome** — The whole stack boots clean from **your own configs**; the
+realm `listings` is present, the **TP1 Java is green**, the **local `user`
+table / BCrypt / `/auth/register` are no longer used**, no `TODO` or stubs
+remain in production code, the team README documents the choices, and you can
+**walk one token → JWT → authorization decision** in the oral.
 
-**Why this step** — Logs tell you what happened to one request; metrics tell
-you how the service behaves over time. A business counter is the simplest
-proof that the service does its job, and the Monitoring TP builds dashboards
-and alerts on it.
-
-### Build it
-
-1. **Modify** the class `ListingServiceImpl` — inject the interface
-   `MeterRegistry` and register the counter `listings.creations` once, at
-   construction.
-   → A counter created on first use does not exist before the first creation:
-   the endpoint answers the status code 404 and a dashboard shows no series.
-2. **Modify** the method `create` of `ListingServiceImpl` — increment the
-   counter after the listing is saved.
-   → Counting after the save counts listings that exist, not attempts that
-   failed.
-
-### Expected behavior
-
-- Right after startup, `GET /actuator/metrics/listings.creations` → status
-  code **200**, value `0.0`.
-- Each status code **201** of the endpoint `POST /listings` (V1 or V2) adds 1.
-  A status code 401, 422, or 400 adds nothing.
-- The metric lists the tag `application` with the value `listings` in
-  `availableTags` (already configured: `management.metrics.tags.application`).
-
-### Verify
-
-- [ ] Bruno, folder `Step 8 - Metrics`: every test is green
-- [ ] After a restart, the request `Counter exists` alone shows `0.0` ([`docs/verification.md` §4](docs/verification.md))
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- `Counter.builder(...).register(registry)` in the constructor.
-- Why `listings.creations` and not `listings.created`: in the Prometheus
-  format (Monitoring TP), `_created` is a reserved suffix. Micrometer strips
-  it, and `listings.created` would be published as `listings_total`.
-- Reference:
-  <https://docs.spring.io/spring-boot/4.1/reference/actuator/metrics.html>
-
-</details>
-
----
-
-## Step 9 - Distance search   BONUS
-
-**Outcome** — In V2, the endpoint `GET /listings?lat=…&lng=…&radius=…`
-returns the listings within `radius` km of the point; invalid parameters and
-V1 requests answer the HTTP status code **400** (*Bad Request*).
-
-**Why this step** — A new feature that exists only in one version of the
-contract, with input that must be validated before any computation. You also
-choose, and justify, where a computation runs (Java or SQL).
-
-### Build it
-
-**A. Input**
-
-1. **Modify** the V2 list endpoint of `ListingController` to accept the
-   optional parameters `lat`, `lng`, `radius`:
-   - all three: distance search;
-   - none: the normal list;
-   - one or two: **400**, by throwing the exception
-     `MissingServletRequestParameterException` for the first missing one.
-
-   → A partial set is ambiguous (a point without a radius); rejecting it is
-   clearer than guessing. Spring raises nothing by itself here: the
-   parameters are optional.
-2. **Validate** the parameters:
-   - `radius` is an integer ≥ 1;
-   - `lat` is in [-90, 90];
-   - `lng` is in [-180, 180].
-
-   → Impossible coordinates are rejected before any computation.
-3. **Modify** the V1 list endpoint — declare the three parameters and reject
-   any of them with **400** (e.g. the annotation `@Null`, which raises
-   the exception `HandlerMethodValidationException`).
-   → The feature belongs to the V2 contract. If V1 silently ignored the
-   parameters, it would return the whole list and mislead the client.
-
-**B. Search**
-
-4. **Implement** the search in the service (or the repository) — exclude
-   listings without coordinates; keep the visibility rules of Steps 3 and 6.
-   → A new query path must not bypass existing rules: no hidden listing, no
-   private field for non-owners.
-5. **Document** your approach in the README (in-memory Haversine, SQL formula,
-   bounding box, …) and its limits.
-   → The trade-off (precision, performance with many listings) is part of the
-   oral.
-
-### Expected behavior
-
-| Request | Status |
-|---|---|
-| `?version=V2&lat=48.86&lng=2.35&radius=5` | **200**, only listings with coordinates within 5 km |
-| `?version=V2&lat=48.86` (incomplete) | **400** |
-| `?version=V2&lat=48.86&lng=2.35&radius=0` or `radius=0.5` | **400** |
-| `?version=V2&lat=91&lng=2.35&radius=5` | **400** |
-| `?version=V1&lat=48.86&lng=2.35&radius=5` | **400** (not available in V1) |
-
-- Optional: results sorted by distance, closest first.
-
-### Verify
-
-- [ ] Bruno, folder `Step 9 - Distance search (bonus)`: every test is green
-- [ ] The README contains a paragraph justifying the approach
-
-<details>
-<summary><strong>If you are stuck</strong></summary>
-
-- Haversine distance: `2 R asin(sqrt(sin²(Δφ/2) + cos φ1 cos φ2 sin²(Δλ/2)))`,
-  `R = 6371` km. PostGIS is not required.
-- `radius=0.5` on an `Integer` parameter raises the exception
-  `MethodArgumentTypeMismatchException`; the annotations `@Min` /
-  `@DecimalMax` / `@Null` on parameters raise
-  `HandlerMethodValidationException`.
-- `new MissingServletRequestParameterException("radius", "Integer")` builds
-  the "missing" case.
-- These three exceptions come from Spring MVC: the base class of
-  `GlobalExceptionHandler` already maps them to **400**, with no handler to
-  write.
-
-</details>
-
----
-
-## Step 10 - Final integration   DELIVERY
-
-**Outcome** — The repository builds green, runs from a clean clone with one
-command, and documents what you built and why.
-
-**Why this step** — Work that only runs on your machine, with your database,
-is not delivered. This step proves the project works for someone else, from
-scratch.
-
-### Build it
-
-1. **Remove** every `Not implemented yet` stub and `TODO` comment from
-   `src/main/java`.
-   → A remaining stub is a status code 500 waiting for a client.
-2. **Update** `README.md` with:
-   - how to run;
-   - every endpoint with one example (JSON, and XML if Step 4 is done);
-   - versioning usage;
-   - the GPS fallback (if Step 7 is done);
-   - metrics;
-   - your technical choices (one line each).
-
-   → It is how someone else runs and evaluates your work without reading the
-   code.
-3. **Rebuild** from scratch:
-   1. `docker compose down -v`;
-   2. `docker compose up -d --build`;
-   3. replay the core `Verify` lists.
-
-   → Proves that the migrations run on an empty database, not only on the one
-   you built step by step.
+**Why this step** — The evaluator runs your stack in your place. This step
+proves it starts from your configuration alone, and that you can explain each
+decision the API takes on a token.
 
 ### Final checks
-
-- [ ] `mvn clean verify` → `BUILD SUCCESS` ([`docs/verification.md` §5](docs/verification.md))
-- [ ] On a fresh database, Bruno: `Setup - accounts`, then every folder of the core steps (1, 2a-2e, 3, 5, 6a, 6b, 8) and of the bonus steps you did: every test is green; later steps must not have broken earlier ones
-- [ ] `grep -rnE "TODO|Not implemented|UnsupportedOperationException" src/main/java` → no output
-- [ ] Adminer, on a fresh database: the tables `app_user`, `listing`, `databasechangelog`, `databasechangeloglock`
-- [ ] `docker compose logs listings-api | grep -E " ERROR "` → no output since the last boot
-- [ ] The README covers the points of Build it, item 2
+- [ ] `cd "$KC_DIR" && docker compose up -d` → Keycloak + Postgres **healthy**; the realm `listings` is present
+- [ ] `cd "$TP1_DIR" && mvn clean verify` → **green** (the starter smoke test passes; any optional tests that require Keycloak are **not** part of the core delivery)
+- [ ] The team **README** documents: how to start the stack, how to get a token, the 401/403 contracts, the claims used, and your technical choices (add the bonus authentication flow **only if you built it**)
+- [ ] The local identity code / BCrypt / `/auth/register` are **gone** (Step 5 `grep`)
+- [ ] No `TODO` / stubs remain in production code (if you wrote tests, they pass — optional)
+- [ ] **Oral** (10 min + 5 Q&A): walk one OAuth2/OIDC flow, JWT verification, ownership via `sub` (demo the bonus authentication flow if you built it)
 
 <details>
 <summary><strong>If you are stuck</strong></summary>
 
-- `mvn clean verify` needs a PostgreSQL on `localhost:5435`, and a JDK 27 on
-  the host. Without one, use the container command in
-  [`README.md`, "Build & test"](README.md).
-- A changeSet edited after it was applied blocks the start on a non-empty
-  database (`checksum` error) but passes on a fresh one: test both.
+- The **team README** is where you write *what* you decided and *why* — it is **not** a copy of this exercise statement. It is what the evaluator reuses to **run the stack in your place** and **trust the output**.
+- The **smoke bar** is `mvn clean verify` green — the TP1 starter smoke test does **not** require the Keycloak stack, and none of the optional tests you may have written that do is part of the core checklist.
 
 </details>
 
@@ -1513,69 +1046,82 @@ scratch.
 
 | Item | Detail |
 |---|---|
-| Git repository (pair) | clean history, meaningful commits |
-| `mvn clean verify` | green |
-| `README.md` | complete (Step 10, Build it, item 2) |
-| Oral | 10 min (architecture, key decisions, demo) + 5 min Q&A |
+| Git repository (pair) | TP1 repo modified + this keycloak folder, clean history |
+| `docker compose up` | Keycloak + Postgres healthy, realm imported |
+| `mvn clean verify` (TP1) | green (starter smoke test does not need Keycloak) |
+| README.md | stack run, token, 401/403, claims, choices |
+| `realm-export/listings-step8.json` | only if Step 8b: in this keycloak folder (Appendix C) |
 
 ---
 
-## Appendix A — Nominatim (geocoding)
+## Appendix A - OIDC / JWT quick reference
 
-Free public geocoder (OpenStreetMap), used in Step 7.
+(See [`docs/primer.md`](docs/primer.md) for the full protocol / token recap.)
+The one fact that matters for the code: **`sub` replaces the local `user`** —
+store it as `owner_sub`, and the API never stores any secret (it verifies with
+the public key from the JWKS endpoint).
 
-- Base URL: `https://nominatim.openstreetmap.org` (property
-  `listings.geo.endpoint`, overridable with `LISTINGS_GEO_ENDPOINT`).
-- Endpoint: `GET /search?format=json&limit=1&q={address}` (`q` URL-encoded;
-  street + city + country gives the best results).
-- Response: a JSON array; `lat` / `lon` are **strings**.
+## Appendix B - Useful endpoints (realm `listings`)
 
-  ```json
-  [
-    {
-      "place_id": 78,
-      "lat": "48.85340613427995",
-      "lon": "2.3488002225875854",
-      "display_name": "Paris, France"
-    }
-  ]
-  ```
+All endpoints (metadata, token, JWKS, admin & account consoles) are listed in
+[`docs/verification.md` §3](docs/verification.md).
 
-- An empty array or a non-2xx status means "no result" (Step 7 fallback).
-- Usage policy: at most 1 request per second, and a `User-Agent` identifying
-  the application. <https://operations.osmfoundation.org/policies/nominatim/>
+## Appendix C - Export / import a realm (Step 8b, reproducible config — only if doing Step 8b)
 
-## Appendix B — XML support (Step 4)
+The Step 8a flow is built in the admin console. To make it **reproducible from
+code**, export the full realm with `kc.sh` and commit the JSON in a folder
+**outside** `realm/`.
 
-| Coordinates | `tools.jackson.dataformat:jackson-dataformat-xml` (version managed by the Spring Boot BOM) |
-|---|---|
-| Why | `spring-boot-starter-web` ships the Jackson **JSON** converter only. With this module on the classpath, Spring Boot registers the Jackson **XML** converter as well. Its annotations (`@JacksonXmlRootElement`) name the XML elements where the defaults leak a Java name. |
-| Why this groupId | Spring Boot 4 uses **Jackson 3** (`tools.jackson.*`). The Jackson 2 module (`com.fasterxml.jackson.dataformat`) is not used by Boot 4's auto-configuration. |
-| Additive | it adds one converter; JSON behavior is unchanged. |
+> **Why not the admin console export or the admin API?** *Realm settings →
+> Action → Partial export* (and its REST equivalent) masks client secrets
+> (`**********`) and leaves out users and their credentials; `GET
+> /admin/realms/listings` does not even contain the flows. Only `kc.sh export`
+> writes the whole policy, users included.
+>
+> **Why outside `realm/`?** `realm/` is the import folder: on a fresh start
+> Keycloak imports every JSON file in it, and two files for the same realm
+> conflict.
 
-The `pom.xml` block to paste is in [`README.md`](README.md). It is the only
-dependency the exercise asks you to add.
+```bash
+cd "$KC_DIR"
+mkdir -p realm-export
 
-## Appendix C — Status codes
+# 1) export (the running server is not stopped; the extra flag only moves the
+#    export process's own management port away from 9000, which is in use)
+docker compose exec keycloak /opt/keycloak/bin/kc.sh export \
+  --file /tmp/listings-step8.json --realm listings --users same_file \
+  --http-management-port 9100
+docker compose cp keycloak:/tmp/listings-step8.json realm-export/listings-step8.json
 
-Every status of the `Expected behavior` tables, the exception behind it, and
-who maps it. Each response is a problem detail (*Conventions*). In the
-*Where* column, **base class** means `ResponseEntityExceptionHandler`, which
-the provided `GlobalExceptionHandler` extends: nothing to write.
+# 2) re-import on a fresh stack
+docker compose down -v && docker compose up -d       # base realm.json is imported
+# wait until `docker compose ps` shows keycloak healthy
+docker compose cp realm-export/listings-step8.json keycloak:/tmp/listings-step8.json
+docker compose exec keycloak /opt/keycloak/bin/kc.sh import \
+  --file /tmp/listings-step8.json --override true --http-management-port 9100
+docker compose restart keycloak                       # reload the imported realm
+```
 
-| Status | Trigger | Mechanism | Where |
-|---|---|---|---|
-| 400 | Malformed JSON body, unknown enum value (Steps 2a, 2c) | `HttpMessageNotReadableException` | base class |
-| 400 | Unknown API version, e.g. `?version=V99` (Step 6a) | Spring's `org.springframework.web.accept.InvalidApiVersionException` | base class; you add `availableVersions` (Step 6a) |
-| 400 | Incomplete distance parameters (Step 9) | `MissingServletRequestParameterException`, thrown by your controller | base class |
-| 400 | Invalid distance parameters, or any of them in V1 (Step 9); non-numeric id such as `/listings/abc` | `MethodArgumentTypeMismatchException`, `HandlerMethodValidationException` | base class |
-| 401 | Missing or invalid Basic credentials | Spring Security (the request never reaches your controller) | provided |
-| 403 | Authenticated non-owner `PUT` / `DELETE` (Step 3) | `org.springframework.security.access.AccessDeniedException` | you add it (Step 3) |
-| 404 | Unknown listing (Steps 2b-2d); hidden listing read or written by a non-owner (Step 3) | your `ResourceNotFoundException` (`com.app.listings.domain.exception`) | you add it (Step 2b) |
-| 404 | Unknown path (authenticated caller) | `NoResourceFoundException` | base class |
-| 405 | Unsupported method, e.g. `PATCH /listings/1` | `HttpRequestMethodNotSupportedException` | base class |
-| 406 | `Accept` type not supported, e.g. `text/csv` (Step 4) | `HttpMediaTypeNotAcceptableException` | base class |
-| 409 | Email already registered (Step 1) | `EmailAlreadyExistsException` | provided |
-| 415 | `Content-Type` not supported, e.g. `application/octet-stream` (Step 4) | `HttpMediaTypeNotSupportedException` | base class |
-| 422 | DTO validation errors, with a `fields` map (Steps 1, 2a, 2c) | `MethodArgumentNotValidException` (Spring's default is 400) | provided, overridden to 422 |
-| 500 | Unexpected error | catch-all `@ExceptionHandler(Exception.class)` | provided |
+> The export serializes the **flows** (`browser-stepup`, `loa1`, `loa2`, …),
+> their **conditions** and configurations, the **ACR to LoA mapping**, and the
+> users' **credentials** (including `alice`'s WebAuthn key) — the whole
+> authentication policy as data.
+
+> **Sensitive content.** The export contains the client secret, the password
+> hashes, and `alice`'s WebAuthn public key. That is acceptable for this demo
+> realm, never for a real one (keep secrets in a secret store, leave users
+> out).
+
+## Appendix D — Status codes
+
+| Status | Trigger | Mechanism |
+|---|---|---|
+| 400 | Malformed request body | Spring (base class of `GlobalExceptionHandler`) |
+| 401 | No token, or invalid / expired / bad signature / bad issuer / wrong audience — also on a public `GET` that carries an invalid token | Spring Security (`WWW-Authenticate: Bearer …`; `realm="listings"` added in Step 6) |
+| 403 | Valid token without the `seller` role (`carol`), or not the owner | Spring Security `hasRole("SELLER")` / service layer |
+| 404 | Unknown listing, or `active=false` for a non-owner; a removed endpoint (`/auth/register`, Step 5) | service layer (`ResourceNotFoundException`); `NoResourceFoundException` |
+| 422 | DTO validation (title > 120, price <= 0, missing field) | `GlobalExceptionHandler` (TP1, problem detail with `fields`) |
+
+> **Key change vs TP1**: the 401 reason is now a **JWT problem**
+> (missing/invalid/expired/bad signature/bad issuer/bad audience), not a
+> password problem. The API never knows the password.

@@ -1,368 +1,160 @@
-# Spring Boot TP1 — listings API skeleton
+# TP2 Keycloak — identity stack
 
-Operational guide (install, run, build, project layout) for the classifieds
-**listings** micro-service. The statement, the steps, and the contracts are in
-[`exercise.md`](exercise.md), the source of truth for the exercise. The
-copy-pasteable checks are in [`docs/verification.md`](docs/verification.md).
+Follow-up to the Spring Boot TP (TP1): we **replace HTTP Basic
+authentication** with **Keycloak** / **OAuth2 / OIDC**.
 
-This folder is also **the base of every TP2** (Keycloak, Monitoring, IA,
-Messaging): its `docker-compose.yml` creates the shared `middleware` network
-that the TP2 stacks attach to.
+This workspace contains both the TP1 API and the TP2 identity-provider
+configuration. A single Compose file starts them together:
 
+- `docker-compose.yml` — listings API + PostgreSQL + Adminer + Keycloak + its
+  PostgreSQL, all on the `middleware` network
+- `realm/realm.json` — the realm, clients, accounts, and roles
+- `spa/` (bonus) — a small SPA that consumes the TP1 API with a JWT
+- [`exercise.md`](exercise.md) — the full statement (core 1·2·3a·3b·4·5 + bonus 6·7·8)
 ---
 
 ## Prerequisites
 
-The project is **Spring Boot 4.1.1 / Java 27** with **PostgreSQL 16**. Two ways
-to run it:
+- Linux or WSL2, Bash terminal.
+- Docker + Docker Compose (see `docker compose version`)
+- JDK 27 + Maven 3.9+ (already installed for TP1)
+- Ports free on the host: `8081` (Keycloak), `9001` (Keycloak health / management),
+  `8080` (the API, base — no change for this TP), `5435` (the API's Postgres,
+  base), `5436` (Keycloak's Postgres, this file)
 
-| Mode | What it is | Needs on the host |
+> **Tip:** use `http://localhost:8081` (not `http://127.0.0.1:8081`) for
+> **Keycloak** URLs in every doc. Keycloak copies the request `Host` header
+> into the token's `iss` claim. If you mix hosts, the `JwtDecoder` will
+> reject the token (`issuer` mismatch), which is hard to debug.
+
+## How the pieces fit (one Compose stack)
+
+All services are defined in this workspace's `docker-compose.yml` and share
+the `middleware` network:
+
+| Stack | Services | Host ports |
 |---|---|---|
-| **1. Docker Compose** (default) | build and run the API and its PostgreSQL in containers | **Docker Engine + Compose plugin** only |
-| **2. Maven on the host** | run the app from your IDE / terminal, against the compose PostgreSQL | **JDK 27 + Maven 3.9+**, and Docker for PostgreSQL |
+| This workspace | `listings-api`, `listings-postgres`, `adminer`, `keycloak`, `keycloak-postgres` | API `8080`, Adminer `8082`, Keycloak `8081` (+ `9001` health), Postgres `5435` / `5436` |
 
-Mode 1 is the default path and the one the TP2s build on. Use mode 2 when you
-want your IDE's debugger attached to the app.
+Services find each other by service name over the network, never by
+`localhost`. The API reaches Keycloak at `keycloak:8080` (Keycloak's internal
+port).
 
-### Operating system and shell
-
-All commands are **Bash on Linux**: a Linux distribution, or **WSL2** on
-Windows (Ubuntu or Debian, Docker Desktop with WSL integration, repos cloned
-in `~/`). PowerShell, cmd and Git Bash are not supported.
-
-### Install — mode 1 (Docker Compose)
-
-Skip the Docker lines with Docker Desktop (WSL integration): Docker comes from
-Windows.
-
-```bash
-sudo apt update
-sudo apt install -y python3 curl docker.io docker-compose-v2   # Ubuntu
-sudo apt install -y python3 curl docker.io docker-compose      # Debian
-sudo systemctl enable --now docker
-sudo usermod -aG docker $USER        # then log out and in again
-
-docker compose version               # expect "Docker Compose version v2.x"
-```
-
-No Java and no Maven are needed on the host in this mode.
-
-### Install — mode 2 (Maven on the host)
-
-No distribution packages JDK 27, and Ubuntu 24.04 ships Maven 3.8. Use
-SDKMAN (<https://sdkman.io>):
-
-```bash
-sdk list java | grep -- '-tem'      # pick the 27.x Temurin identifier
-sdk install java <27.x-tem>
-sdk install maven
-java -version                       # expect 27.x
-mvn -version                        # expect 3.9+
-```
-
-### IDE setup (either mode)
-
-- **IntelliJ IDEA** — `File → Open` on this folder (the one with `pom.xml`);
-  `File → Project Structure → SDKs → Download JDK 27`; run
-  `ListingsApplication`.
-- **VS Code** — "Extension Pack for Java"; point `java.jdt.ls.java.home` to a
-  JDK 27.
-
-### Verification tools (Bruno and Adminer)
-
-The `Verify` boxes of [`exercise.md`](exercise.md) run requests from a
-**Bruno** collection and read the tables in **Adminer**. No shell variable to
-export, no command to copy.
-
-- **Bruno** (HTTP requests with their tests), either:
-  - **VS Code**: install the extension "Bruno" (`bruno-api-client.bruno`);
-  - **IntelliJ IDEA** or any other editor: install the Bruno desktop app
-    (<https://www.usebruno.com/downloads>), free, no account.
-
-  Then:
-  1. open the collection: the folder `bruno/` of this project;
-  2. select the environment `local` (top right);
-  3. run the folder `Setup - accounts` once per fresh database;
-  4. run the folder named in the `Verify` box (right click → *Run*): every
-     test must be green. A red test names what is wrong.
-
-  One folder per step. The bonus folders end with `(bonus)`; the folder
-  `Step 7 - Geolocation timeout (bonus, needs slow-geo)` needs the slow geocoder of
-  [`docs/verification.md`](docs/verification.md) §3. Earlier folders keep
-  passing after later steps: run them again to catch a regression.
-
-  If every request answers 401, step 3 was skipped. If Bruno complains
-  about `{{baseUrl}}`, step 2 was skipped.
-- **Adminer** (database in the browser) starts with the stack. Open
-  <http://localhost:8082/?pgsql=listings-postgres&username=listings&db=listings>:
-  the login form is then filled in, type only the password. The credentials
-  are those of the PostgreSQL database (`docker-compose.yml`); Adminer has no
-  account of its own:
-
-  | Field | Value |
-  |---|---|
-  | System | PostgreSQL |
-  | Server | `listings-postgres` |
-  | Username | `listings` |
-  | Password | `listings` |
-  | Database | `listings` |
-
-  The server is `listings-postgres`, not `localhost`: Adminer runs in its own
-  container and reaches the database by its name on the `middleware`
-  network. *Show structure* lists the columns of a table, *Select data* its
-  rows. If the login form comes back without an error, delete the cookies of
-  `localhost:8082` (left over from another Adminer version).
-- **Swagger UI** (explore the API you wrote, nothing to install):
-  <http://localhost:8080/swagger-ui.html>. Click **Authorize**, type
-  `alice@test.org` / `secret123`, then *Try it out* on any endpoint. It shows
-  what **your** code exposes, not what the exercise asks: it does not replace
-  the Bruno tests.
-
-### Reading the diagrams
-
-The diagrams of [`exercise.md`](exercise.md) (and of the TP2 statements) are
-```` ```mermaid ```` blocks. GitHub renders them in its preview. If your editor shows
-the raw code instead of a diagram, enable Mermaid in its Markdown preview:
-
-- **IntelliJ IDEA** — `Settings → Languages & Frameworks → Markdown →
-  Markdown Extensions → Mermaid` (download it if prompted).
-- **VS Code** — install the extension "Markdown Preview Mermaid Support"
-  (`bierner.markdown-mermaid`), then open the preview (`Ctrl+Shift+V`).
-
----
+> **Why did Keycloak move to 8081?** Because the API stays on 8080 for every
+> TP. Two services cannot publish the same host port, so the one that is
+> "added on top" (Keycloak) takes 8081. The API never changes its port.
 
 ## Run
 
-Pick **one** mode per session. Both use port 8080: running both at once makes
-the second one fail to start.
-
-### Mode 1 — Docker Compose
+### 1) Start the complete stack
 
 ```bash
-cd springboot/
-docker compose up -d --build         # build the image, start API + PostgreSQL
-docker compose ps                    # wait for "healthy" on both
+docker compose up -d
+docker compose ps
 curl -fsS http://localhost:8080/actuator/health
+curl -fsS http://localhost:9001/health/ready
 ```
 
-- **After every Java or resource change**, rebuild:
-  `docker compose up -d --build listings-api`. A plain `restart` reruns the old
-  image.
-- Logs: `docker compose logs -f listings-api`.
-- Stop: `docker compose down`. Wipe the database: `docker compose down -v`.
-
-### Mode 2 — Maven on the host
+`healthy` for `keycloak` means *ready* (realm imported): the healthcheck calls
+`/health/ready` on Keycloak's **management port** (container 9000, published on
+host **9001**). From the host:
 
 ```bash
-cd springboot/
-docker compose up -d listings-postgres       # only the database
-mvn spring-boot:run
-curl -fsS http://localhost:8080/actuator/health
+curl -fsS http://localhost:9001/health/ready      # {"status": "UP", ...}
 ```
 
-The app reads `jdbc:postgresql://localhost:5435/listings` (user / password
-`listings`) from `application.yml`; override with `DB_HOST`, `DB_PORT`,
-`DB_NAME`, `DB_USER`, `DB_PASS`.
+The health endpoints are **not** on the main port: `http://localhost:8081/health/ready`
+answers 404.
 
-### URLs available at startup
+Endpoints on the host:
 
-| URL | What it is |
-|---|---|
-| <http://localhost:8080/actuator/health> | health check (JSON, `"status":"UP"`) |
-| <http://localhost:8080/actuator/info> | application info |
-| <http://localhost:8080/actuator/metrics> | list of metric names |
-| <http://localhost:8080/v3/api-docs> | OpenAPI document (JSON); after Step 6b, use the groups `/v3/api-docs/listings-v1` and `/v3/api-docs/listings-v2` |
-| <http://localhost:8080/swagger-ui.html> | Swagger UI |
-| `localhost:5435` | PostgreSQL (db / user / password `listings`) |
-| <http://localhost:8082/?pgsql=listings-postgres&username=listings&db=listings> | Adminer, the database in the browser (password `listings`) |
-| <http://localhost:8080/actuator/liquibase> | the Liquibase changeSets applied to the database |
+- Admin console: <http://localhost:8081/admin> (`admin` / `admin`)
+- Health (management port): <http://localhost:9001/health/ready>
+- `alice` user console: <http://localhost:8081/realms/listings/account/>
+  (`alice` / `secret`)
+- accounts (password `secret`): `alice`, `bob` (role `seller`), `carol` (no role)
+- issuer of the `listings` realm: `http://localhost:8081/realms/listings`
+  (this is the value of `SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI`)
+- JWKS (public keys):
+  <http://localhost:8081/realms/listings/protocol/openid-connect/certs>
 
-On day 1 the business endpoints (`/auth/*`, `/listings*`) exist but return
-**500** with a `Not implemented yet` message, or **401** without credentials.
-The steps of [`exercise.md`](exercise.md) implement them.
+The checks of each step are Bruno folders ("Verify with Bruno" below); the
+folder of each step, the JWT claims and the Adminer checks are in
+[`docs/verification.md`](docs/verification.md).
 
----
-
-## Build & test
-
-`mvn clean verify` compiles, runs `ListingsSmokeTest`, and packages the jar.
-The smoke test boots the full context, so it needs PostgreSQL.
+### 3) SPA (bonus, Step 7)
 
 ```bash
-# mode 2 (JDK 27 on the host), with the compose database running
-mvn clean verify
+cd spa
+python3 -m http.server 3000        # or any static file server
+# open http://localhost:3000
 ```
+
+The SPA imports `keycloak-js` 26.2.4 from a CDN (Keycloak 26 no longer serves
+`/js/keycloak.js`) and calls the API at `http://localhost:8080` (see
+`spa/js/config.js`). Serve it from `http://localhost:3000` or `:5500`: those
+are the origins allowed by `realm.json`. The API needs CORS for that origin
+(exercise Step 7).
+
+## Verify with Bruno
+
+The folder `bruno/` of this repo is a [Bruno](https://www.usebruno.com/)
+collection: one folder per step (stack and realm, token and JWT, Bearer
+validation, roles, identity from the token, Step 6 contracts), plus the TP1
+checks replayed with Keycloak tokens. Install Bruno as in the TP1 README
+("Verification tools"), then:
+
+1. open the collection `bruno/` of this repo, select the environment `local`;
+2. Steps 1 and 2: run their folder directly;
+3. from Step 3b on, run the folder `Setup - tokens` first: it gets an access
+   token for alice, bob, and carol (password grant, client `listings-api`).
+   A token lives **5 minutes**: run it again when every request answers 401;
+4. run the folder named in the `Verify` box: every test must be green.
+
+The folder of each step: [`docs/verification.md` §5](docs/verification.md).
+
+The TP1 collection sends HTTP Basic: after Step 3b it no longer applies. The
+database stays readable in Adminer
+(<http://localhost:8082>, TP1 stack).
+
+## Stop
 
 ```bash
-# mode 1 (no Java on the host): run Maven in a container on the compose network
-docker compose up -d listings-postgres
-docker run --rm --network middleware \
-  -e DB_HOST=listings-postgres -e DB_PORT=5432 \
-  -v "$PWD":/app -v listings-m2:/root/.m2 -w /app \
-  maven:3-eclipse-temurin-27 mvn -B clean verify
+docker compose down       # stop the stack, keep database data
+docker compose down -v    # optional: remove both database volumes and Keycloak data
 ```
-
-In the container variant, `target/` is created by root; delete it with
-`sudo rm -rf target` if your IDE complains.
-
----
 
 ## Tree
 
 ```
-springboot/
-├── README.md                          # this file: install / run / build
-├── exercise.md                        # the statement (Steps 1-10)
-├── docs/verification.md               # copy-pasteable checks, one section per step
-├── docs/primer.md                     # Maven, Spring Boot, doc versions, test strategy
-├── pom.xml                            # Boot 4.1.1, Java 27, PostgreSQL, Liquibase, springdoc
-├── Dockerfile                         # multi-stage: JDK 27 + Maven -> JRE 27
-├── docker-compose.yml                 # API (8080) + PostgreSQL (5435) on the `middleware` network
-├── .dockerignore
+middleware-listings-tp/
 ├── .gitignore
-│
-├── src/main/java/com/app/listings
-│   ├── ListingsApplication.java       # entry point
-│   ├── application/service/
-│   │   ├── UserService.java           # provided
-│   │   ├── UserServiceImpl.java       # provided: register (409, BCrypt, SELLER), lookups
-│   │   ├── ListingService.java        # to implement (Steps 2-3, 6-9)
-│   │   └── ListingServiceImpl.java    # to implement
-│   ├── config/
-│   │   ├── ApiVersioningConfig.java   # to implement (Step 6)
-│   │   ├── OpenApiSecurityConfig.java # provided: HTTP Basic in Swagger UI ("Authorize")
-│   │   └── SecurityConfig.java        # provided: BCrypt, UserDetailsService, Basic chain; tightened in Step 3
-│   ├── domain/
-│   │   ├── Category.java              # enum, 9 values
-│   │   ├── Role.java                  # enum, SELLER
-│   │   ├── entity/
-│   │   │   ├── User.java              # provided, table app_user
-│   │   │   └── Listing.java           # id only, to complete (Steps 2, 5)
-│   │   ├── exception/
-│   │   │   └── EmailAlreadyExistsException.java   # provided (409)
-│   │   └── repository/
-│   │       ├── UserRepository.java    # provided
-│   │       └── ListingRepository.java # to complete
-│   └── web/
-│       ├── advice/GlobalExceptionHandler.java     # provided: problem details, Spring MVC 4xx, 409, 422, 500
-│       ├── controller/
-│       │   ├── AuthController.java    # stubs, wired in Step 1
-│       │   └── ListingController.java # stubs, Steps 2-3, 6, 9
-│       └── dto/
-│           ├── UserRequestDto.java    # provided
-│           ├── UserResponseDto.java   # provided
-│           ├── ListingRequestDto.java # empty, to complete
-│           └── ListingResponseDto.java# empty, to complete
-│
-├── src/main/resources
-│   ├── application.yml                # PostgreSQL, actuator, Jackson non_null, listings.* properties
-│   ├── application-dev.yml            # dev profile: SQL logging
-│   └── db/changelog/
-│       ├── db.changelog-master.yaml   # includes the changelogs, in order
-│       ├── v1.0-init.yaml             # provided: app_user.id, listing.id
-│       └── v1.0.1-identity.yaml       # provided: identity columns of app_user
-│
-└── src/test/java/com/app/listings
-    └── ListingsSmokeTest.java         # context test, needs PostgreSQL
+├── bruno/                    # Bruno collection: one folder per step + TP1 replay
+├── docker-compose.yml        # API + Keycloak + their PostgreSQL databases
+├── realm/
+│   └── realm.json            # realm "listings" — clients, users, roles, audience mapper
+├── docs/
+│   ├── primer.md             # Keycloak, OAuth2, OIDC, JWT, test strategy
+│   └── verification.md       # start / stop, Bruno folder per step, claims, Adminer checks
+├── realm-export/             # BONUS (Step 8b) — created by you: full realm export
+│                             #   (kc.sh export, see exercise Appendix C); NOT under realm/
+├── spa/                      # BONUS (Step 7) — keycloak-js + fetch
+│   ├── index.html
+│   ├── js/{config,auth,api,ui}.js
+│   └── README-spa.md
+├── README.md                 # this file
+└── exercise.md               # the statement (core 1·2·3a·3b·4·5 + bonus 6·7·8)
 ```
 
----
+## Useful links (project version)
 
-## Schema migrations (Liquibase)
+- Keycloak 26.x — documentation: <https://www.keycloak.org/documentation>
+- Keycloak — health checks (management port): <https://www.keycloak.org/server/health>
+- Keycloak — Import & Export: <https://www.keycloak.org/misc/import-export>
+- Spring Security 7.1 — OAuth2 Resource Server / JWT:
+  <https://docs.spring.io/spring-security/reference/7.1/servlet/oauth2/resource-server/jwt.html>
+- keycloak-js (JavaScript adapter): <https://www.keycloak.org/securing-apps/javascript-adapter>
+- OIDC — Core: <https://openid.net/specs/openid-connect-core-1_0.html>
 
-The PostgreSQL schema is managed by **Liquibase**, not by Hibernate
-(`spring.jpa.hibernate.ddl-auto: none`). Every schema change is a YAML
-**changeSet**, applied once at startup and recorded in the table
-`databasechangelog`.
-
-| File | Provided / added | Content |
-|---|---|---|
-| `v1.0-init.yaml` | provided | `app_user.id`, `listing.id` |
-| `v1.0.1-identity.yaml` | provided | `email`, `username`, `password_hash`, `role`, `registration_date` on `app_user` |
-| `v1.0.2-listing.yaml` | you, Step 2a | V1 columns of `listing` |
-| `v1.1-v2-fields.yaml` | you, Step 5 | V2 columns of `listing` |
-
-Rules:
-
-- **Never edit an applied changeSet.** Liquibase stores a checksum per
-  changeSet and refuses to start when an applied one has changed. Add a new
-  changeSet instead.
-- **Additive only**: add tables and columns; do not rename or drop.
-- Each new file needs its `include` line in `db.changelog-master.yaml`, in
-  execution order.
-
-The table is `app_user`, not `user`: `user` is a reserved word in PostgreSQL.
-
-Inspect the database:
-
-- **Adminer**
-  (<http://localhost:8082/?pgsql=listings-postgres&username=listings&db=listings>,
-  see "Verification tools"): the tables of the schema `public`;
-  *Show structure* on `listing` lists its columns, *Select data* its rows.
-- **The applied changeSets**: <http://localhost:8080/actuator/liquibase>
-  (id, file, order of execution), or the table `databasechangelog` in
-  Adminer.
-
----
-
-## Dependencies added during the TP
-
-The skeleton's `pom.xml` contains everything the core needs. The only
-dependency the exercise adds is for **Step 4 (bonus, XML)**. Paste it in
-`<dependencies>` (the why is in `exercise.md`, Appendix B):
-
-```xml
-<dependency>
-    <groupId>tools.jackson.dataformat</groupId>
-    <artifactId>jackson-dataformat-xml</artifactId>
-    <!-- version managed by the Spring Boot BOM -->
-</dependency>
-```
-
-Then rebuild (`docker compose up -d --build listings-api`).
-
----
-
-## Notes on Spring Boot 4
-
-- **Jackson 3**: packages and coordinates are `tools.jackson.*`. Jackson 2
-  artifacts (`com.fasterxml.jackson.*`, except the annotations) are not used by
-  Boot 4's auto-configuration.
-- **Native API versioning** (Spring Framework 7): configured with
-  `WebMvcConfigurer#configureApiVersioning`, used in Step 6.
-- **Spring Security 7**: `DaoAuthenticationProvider` takes the
-  `UserDetailsService` in its constructor (see `SecurityConfig`).
-- The startup WARN `Global AuthenticationManager configured with an
-  AuthenticationProvider bean` comes from the provided `SecurityConfig` and is
-  harmless.
-
----
-
-## To implement (summary — the contract is in `exercise.md`)
-
-**Core**
-
-1. **User accounts** — wire `/auth/register` and `/auth/me`.
-2. **Listings CRUD (V1)** — `v1.0.2` changelog, entity, DTOs, pagination,
-   filters, 404 / 400 / 422.
-3. **Access rules** — public reads, `SELLER` writes, owner-only 403, hidden
-   listings, stateless session.
-5. **Schema evolution** — `v1.1` changelog, 7 V2 columns.
-6. **Versioning** — `?version=V1|V2`, default V1, deprecation headers, V2
-   visibility, two OpenAPI groups.
-8. **Metrics** — counter `listings.creations`.
-
-**Bonus** (start only when the core is green)
-
-4. **Content negotiation** — JSON + XML, 415 / 406.
-7. **GPS enrichment** — Nominatim through `RestClient`, 3 s timeout, fallback.
-9. **Distance search** — V2 only.
-
-**Delivery**
-
-10. **Final integration** — green build, clean code, complete README.
-
-> **Technical note**: referential integrity between `listing` and `app_user` is
-> carried by the JPA relation (`@ManyToOne owner`). You may add a database
-> foreign key in your `v1.0.2-listing.yaml` changeSet. Keep every migration
-> additive.
+> TP rule: no `TODO`, no stub, no secret in production code.
+> The passwords in `realm.json` (`secret`) are demos, not real secrets.
