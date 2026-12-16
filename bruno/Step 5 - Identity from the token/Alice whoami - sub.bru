@@ -1,0 +1,24 @@
+meta {
+  name: Alice whoami - sub
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/auth/whoami
+  body: none
+  auth: inherit
+}
+
+script:post-response {
+  bru.setVar("aliceSub", res.body.sub);
+}
+
+tests {
+  test("status code 200", function () {
+    expect(res.status).to.equal(200);
+  });
+  test("sub is the sub of alice's token", function () {
+    expect(res.body.sub).to.equal(JSON.parse(bru.getVar("aliceClaims")).sub);
+  });
+}
