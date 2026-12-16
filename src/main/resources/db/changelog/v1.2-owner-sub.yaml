@@ -1,0 +1,17 @@
+databaseChangeLog:
+  - changeSet:
+      id: v1.2-owner-sub
+      author: listings-tp
+      changes:
+        - addColumn:
+            tableName: listing
+            columns:
+              - column:
+                  name: owner_sub
+                  type: varchar(255)
+                  constraints:
+                    nullable: true
+        - dropNotNullConstraint:
+            tableName: listing
+            columnName: user_id
+            columnDataType: BIGINT
