@@ -8,6 +8,8 @@ import com.app.listings.domain.repository.UserRepository;
 import com.app.listings.web.dto.ListingRequestDto;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -28,10 +30,17 @@ public class ListingServiceImpl implements ListingService {
 
     private final ListingRepository listingRepository;
     private final UserRepository userRepository;
+    private final Counter creationsCounter;
 
-    public ListingServiceImpl(ListingRepository listingRepository, UserRepository userRepository) {
+    public ListingServiceImpl(
+            ListingRepository listingRepository,
+            UserRepository userRepository,
+            MeterRegistry meterRegistry) {
         this.listingRepository = listingRepository;
         this.userRepository = userRepository;
+        this.creationsCounter = Counter.builder("listings.creations")
+                .description("Number of listings successfully created")
+                .register(meterRegistry);
     }
 
     @Override
@@ -48,7 +57,9 @@ public class ListingServiceImpl implements ListingService {
                 .withActive(true)
                 .withOwner(owner);
 
-        return listingRepository.save(listing);
+        Listing savedListing = listingRepository.save(listing);
+        creationsCounter.increment();
+        return savedListing;
     }
 
     @Override
