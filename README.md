@@ -1,22 +1,21 @@
-# TP Keycloak — identity stack
+# TP2 Keycloak — identity stack
 
-Follow-up to the Spring Boot TP (TP1, `../middleware-listings-tp/`): we **replace
-HTTP Basic authentication** with **Keycloak** / **OAuth2 / OIDC**.
+Follow-up to the Spring Boot TP (TP1): we **replace HTTP Basic
+authentication** with **Keycloak** / **OAuth2 / OIDC**.
 
+This workspace contains both the TP1 API and the TP2 identity-provider
+configuration. A single Compose file starts them together:
 
-The student modifies **the TP1 repo**, and the base compose (the API + its
-Postgres) plus this folder provides the identity stack:
-
-- `docker-compose.yml` — Keycloak + its Postgres, attached to the shared
-  `middleware` network (defined in `../middleware-listings-tp/docker-compose.yml`)
-- `realm/realm.json` — the realm, the clients, the accounts, the roles
+- `docker-compose.yml` — listings API + PostgreSQL + Adminer + Keycloak + its
+  PostgreSQL, all on the `middleware` network
+- `realm/realm.json` — the realm, clients, accounts, and roles
 - `spa/` (bonus) — a small SPA that consumes the TP1 API with a JWT
 - [`exercise.md`](exercise.md) — the full statement (core 1·2·3a·3b·4·5 + bonus 6·7·8)
 ---
 
 ## Prerequisites
 
-- Linux or WSL2, Bash terminal ([details](../middleware-listings-tp/README.md#operating-system-and-shell)).
+- Linux or WSL2, Bash terminal.
 - Docker + Docker Compose (see `docker compose version`)
 - JDK 27 + Maven 3.9+ (already installed for TP1)
 - Ports free on the host: `8081` (Keycloak), `9001` (Keycloak health / management),
@@ -28,20 +27,18 @@ Postgres) plus this folder provides the identity stack:
 > into the token's `iss` claim. If you mix hosts, the `JwtDecoder` will
 > reject the token (`issuer` mismatch), which is hard to debug.
 
-## How the pieces fit (one shared network)
+## How the pieces fit (one Compose stack)
 
-This TP is **two Docker Compose projects on ONE shared network** (`middleware`,
-created by the base project in `../middleware-listings-tp/docker-compose.yml`):
+All services are defined in this workspace's `docker-compose.yml` and share
+the `middleware` network:
 
-| Project | Folder | Services | Host ports |
-|---|---|---|---|
-| base | `../middleware-listings-tp` | `listings-api`, `listings-postgres` | API `8080`, pg `5435` |
-| this | `middleware-keycloak-tp` | `keycloak`, `keycloak-postgres` | Keycloak `8081` (+ `9001` health), pg `5436` |
+| Stack | Services | Host ports |
+|---|---|---|
+| This workspace | `listings-api`, `listings-postgres`, `adminer`, `keycloak`, `keycloak-postgres` | API `8080`, Adminer `8082`, Keycloak `8081` (+ `9001` health), Postgres `5435` / `5436` |
 
-Services find each other by **container name** over the shared network, never
-by `localhost`. So the API reaches Keycloak as `keycloak:8080` (Keycloak's
-*internal* port), and Prometheus in the other TP reaches the API as
-`listings-api:8080`.
+Services find each other by service name over the network, never by
+`localhost`. The API reaches Keycloak at `keycloak:8080` (Keycloak's internal
+port).
 
 > **Why did Keycloak move to 8081?** Because the API stays on 8080 for every
 > TP. Two services cannot publish the same host port, so the one that is
@@ -49,54 +46,13 @@ by `localhost`. So the API reaches Keycloak as `keycloak:8080` (Keycloak's
 
 ## Run
 
-> **Two repos, two folders.** The TP1 repo (the Spring Boot app) and this
-> Keycloak repo are **side by side** (any folder names). Set these once per
-> terminal so the commands below do not need hard-coded paths:
->
-> ```bash
-> export TP1_DIR="/path/to/middleware-listings-tp" # the Spring Boot app repo
-> export KC_DIR="/path/to/middleware-keycloak-tp"  # this Keycloak repo
-> ```
-
-### 0) Required base edit — `../middleware-listings-tp/docker-compose.yml`
-
-The API keeps its port (8080). The only required edit is to tell it where
-Keycloak's public keys are, so it can validate the JWTs. In the
-`listings-api` service's `environment` block (the issuer can also go in
-`application.yml` if you prefer):
-
-```yaml
-  listings-api:
-    environment:
-      # issuer = what a client sees (Host: localhost:8081); used to validate the JWT
-      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: "http://localhost:8081/realms/listings"
-      # JWKS = fetched from INSIDE the container -> use the network name `keycloak`
-      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: "http://keycloak:8080/realms/listings/protocol/openid-connect/certs"
-```
-
-> **Why two different hostnames:** `issuer-uri` is only a validation string
-> (the browser sees Keycloak at `localhost:8081`), but the SDK still fetches
-> the public keys from `{issuer}/protocol/openid-connect/certs`. From inside
-> the API container `localhost` is the container itself, so that fetch must go
-> through the network name `keycloak` (on its internal port 8080). If you do
-> not split these, you get `issuer`/key-loading errors that look like a
-> mismatch.
-
-### 1) Start the base (the API + its Postgres)
+### 1) Start the complete stack
 
 ```bash
-cd "$TP1_DIR"
 docker compose up -d
-curl -fsS http://localhost:8080/actuator/health      # API on 8080
-```
-
-### 2) Start the identity stack (this folder)
-
-```bash
-cd "$KC_DIR"
-docker compose up -d
-
-docker compose ps        # keycloak + keycloak-postgres healthy
+docker compose ps
+curl -fsS http://localhost:8080/actuator/health
+curl -fsS http://localhost:9001/health/ready
 ```
 
 `healthy` for `keycloak` means *ready* (realm imported): the healthcheck calls
@@ -129,7 +85,7 @@ folder of each step, the JWT claims and the Adminer checks are in
 ### 3) SPA (bonus, Step 7)
 
 ```bash
-cd "$KC_DIR/spa"
+cd spa
 python3 -m http.server 3000        # or any static file server
 # open http://localhost:3000
 ```
@@ -157,25 +113,24 @@ checks replayed with Keycloak tokens. Install Bruno as in the TP1 README
 
 The folder of each step: [`docs/verification.md` §5](docs/verification.md).
 
-The TP1 collection (`../middleware-listings-tp/bruno/`) sends HTTP Basic: after Step 3b
-it no longer applies. The database stays readable in Adminer
+The TP1 collection sends HTTP Basic: after Step 3b it no longer applies. The
+database stays readable in Adminer
 (<http://localhost:8082>, TP1 stack).
 
 ## Stop
 
 ```bash
-cd "$KC_DIR"  && docker compose down          # wipe the identity stack + its Postgres
-cd "$TP1_DIR" && docker compose down -v       # wipe the API + its Postgres (optional)
+docker compose down       # stop the stack, keep database data
+docker compose down -v    # optional: remove both database volumes and Keycloak data
 ```
 
 ## Tree
 
 ```
-middleware-keycloak-tp/
+middleware-listings-tp/
 ├── .gitignore
 ├── bruno/                    # Bruno collection: one folder per step + TP1 replay
-├── docker-compose.yml        # keycloak(26.8) + keycloak-postgres(16) on the
-│                             #   shared `middleware` network (host 8081 / 9001 / 5436)
+├── docker-compose.yml        # API + Keycloak + their PostgreSQL databases
 ├── realm/
 │   └── realm.json            # realm "listings" — clients, users, roles, audience mapper
 ├── docs/

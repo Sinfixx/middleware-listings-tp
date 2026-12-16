@@ -193,14 +193,13 @@ flowchart LR
 
 ### Build it
 
-> **Pre-req** — the TP1 base is up on `8080` (TP1's `docker compose up`),
-> and the one required base edit (issuer + JWKS env) from **README → Run §0**
-> is applied.
+> **Pre-req** — Docker Compose is available. The API and Keycloak are in this
+> workspace's `docker-compose.yml`; the issuer and in-network JWKS URL are
+> already configured for later resource-server steps.
 
-1. **Start** the identity stack in this repo:
-   `cd "$KC_DIR" && docker compose up -d`.
-   → Keycloak attaches to the `middleware` network created by TP1: if TP1's
-   stack is not up, the network does not exist and the start fails.
+1. **Start** the stack from this workspace with `docker compose up -d`.
+   → Compose starts both PostgreSQL services before their dependent API and
+   Keycloak containers, and creates the shared `middleware` network.
 2. **Wait** for `keycloak` + `keycloak-postgres` to become **healthy**
    (`docker compose logs -f keycloak` to watch the realm import).
    → The realm is imported during the first boot; a token request before the
@@ -218,7 +217,7 @@ flowchart LR
 ### Expected behavior
 - `docker compose ps` shows `keycloak` and `keycloak-postgres` **healthy**
   (Keycloak's healthcheck is its readiness endpoint: healthy = realm imported
-  and server ready); `listings-api` (base) is `Up` on `8080`.
+  and server ready); `listings-api` is `Up` on `8080`.
 - `GET http://localhost:9001/health/ready` (management port) → **200**,
   `"status": "UP"`.
 - The realm **`listings`** exists (imported automatically from
