@@ -40,15 +40,26 @@ public class ListingResponseDto {
                 .withPrice(listing.getPrice())
                 .withCategory(listing.getCategory())
                 .withCreationDate(listing.getCreationDate());
-                .withActive(listing.isActive());
-                .withOwner(listing.getOwner());
+    }
+
+    /** V2 view: the private fields stay null unless the caller owns the listing. */
+    public static ListingResponseDto fromV2(Listing listing, Long callerId) {
+        if (listing == null) {
+            return null;
+        }
+        ListingResponseDto dto = from(listing)
                 .withNegotiable(listing.getNegotiable());
-                .withStreetAddress(listing.getStreetAddress());
-                .withCity(listing.getCity());
-                .withPostalCode(listing.getPostalCode());
-                .withCountry(listing.getCountry());
-                .withLatitude(listing.latitude());
-                .withLongitude(listing.longitude());
+
+        if (listing.getOwner().getId().equals(callerId)) {
+            dto.withActive(listing.isActive())
+                    .withStreetAddress(listing.getStreetAddress())
+                    .withCity(listing.getCity())
+                    .withPostalCode(listing.getPostalCode())
+                    .withCountry(listing.getCountry())
+                    .withLatitude(listing.getLatitude())
+                    .withLongitude(listing.getLongitude());
+        }
+        return dto;
     }
 
     public Long getId() {
@@ -102,6 +113,78 @@ public class ListingResponseDto {
 
     public ListingResponseDto withCreationDate(Instant creationDate) {
         this.creationDate = creationDate;
+        return this;
+    }
+
+    public Boolean getActive() {
+        return active;
+    }
+
+    public ListingResponseDto withActive(Boolean active) {
+        this.active = active;
+        return this;
+    }
+
+    public Boolean getNegotiable() {
+        return negotiable;
+    }
+
+    public ListingResponseDto withNegotiable(Boolean negotiable) {
+        this.negotiable = negotiable;
+        return this;
+    }
+
+    public String getStreetAddress() {
+        return streetAddress;
+    }
+
+    public ListingResponseDto withStreetAddress(String streetAddress) {
+        this.streetAddress = streetAddress;
+        return this;
+    }
+
+    public String getCity() {
+        return city;
+    }
+
+    public ListingResponseDto withCity(String city) {
+        this.city = city;
+        return this;
+    }
+
+    public String getPostalCode() {
+        return postalCode;
+    }
+
+    public ListingResponseDto withPostalCode(String postalCode) {
+        this.postalCode = postalCode;
+        return this;
+    }
+
+    public String getCountry() {
+        return country;
+    }
+
+    public ListingResponseDto withCountry(String country) {
+        this.country = country;
+        return this;
+    }
+
+    public Double getLatitude() {
+        return latitude;
+    }
+
+    public ListingResponseDto withLatitude(Double latitude) {
+        this.latitude = latitude;
+        return this;
+    }
+
+    public Double getLongitude() {
+        return longitude;
+    }
+
+    public ListingResponseDto withLongitude(Double longitude) {
+        this.longitude = longitude;
         return this;
     }
 }
