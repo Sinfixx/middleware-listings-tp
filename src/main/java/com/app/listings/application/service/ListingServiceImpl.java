@@ -7,6 +7,7 @@ import com.app.listings.domain.exception.ResourceNotFoundException;
 import com.app.listings.domain.repository.ListingRepository;
 import com.app.listings.domain.repository.UserRepository;
 import com.app.listings.web.dto.ListingRequestDto;
+import com.app.listings.web.dto.ListingRequestV2Dto;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.data.domain.Page;
@@ -57,6 +58,7 @@ public class ListingServiceImpl implements ListingService {
                 .withActive(true)
                 .withOwner(owner);
 
+        applyV2(listing, dto);
         Listing savedListing = listingRepository.save(listing);
         creationsCounter.increment();
         return savedListing;
@@ -91,6 +93,8 @@ public class ListingServiceImpl implements ListingService {
             listing.withActive(dto.getActive());
         }
 
+        applyV2(listing, dto);
+
         return listingRepository.save(listing);
     }
 
@@ -116,4 +120,31 @@ public class ListingServiceImpl implements ListingService {
             throw new AccessDeniedException("Not the owner of listing " + listing.getId());
         }
     }
+
+    private void applyV2(Listing listing, ListingRequestDto dto) {
+    if (!(dto instanceof ListingRequestV2Dto v2)) {
+        return;
+    }
+    if (v2.getNegotiable() != null) {
+        listing.withNegotiable(v2.getNegotiable());
+    }
+    if (v2.getStreetAddress() != null) {
+        listing.withStreetAddress(v2.getStreetAddress());
+    }
+    if (v2.getCity() != null) {
+        listing.withCity(v2.getCity());
+    }
+    if (v2.getPostalCode() != null) {
+        listing.withPostalCode(v2.getPostalCode());
+    }
+    if (v2.getCountry() != null) {
+        listing.withCountry(v2.getCountry());
+    }
+    if (v2.getLatitude() != null) {
+        listing.withLatitude(v2.getLatitude());
+    }
+    if (v2.getLongitude() != null) {
+        listing.withLongitude(v2.getLongitude());
+    }
+}
 }
