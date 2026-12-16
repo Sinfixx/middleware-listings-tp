@@ -33,6 +33,13 @@ spring:
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.yaml
 
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:8081/realms/listings
+          audiences: listings-api
+
   # NB: JSON + XML content negotiation is left to Spring by default;
   #     to be enabled/implemented according to exercise.md Step 4 (bonus).
 
