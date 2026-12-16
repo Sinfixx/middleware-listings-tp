@@ -17,6 +17,14 @@ public class ListingResponseDto {
     private BigDecimal price;
     private Category category;
     private Instant creationDate;
+    private Boolean active;
+    private Boolean negotiable;
+    private String streetAddress;
+    private String city;
+    private String postalCode;
+    private String country;
+    private Double latitude;
+    private Double longitude;
 
     protected ListingResponseDto() {
     }
@@ -32,6 +40,15 @@ public class ListingResponseDto {
                 .withPrice(listing.getPrice())
                 .withCategory(listing.getCategory())
                 .withCreationDate(listing.getCreationDate());
+                .withActive(listing.isActive());
+                .withOwner(listing.getOwner());
+                .withNegotiable(listing.getNegotiable());
+                .withStreetAddress(listing.getStreetAddress());
+                .withCity(listing.getCity());
+                .withPostalCode(listing.getPostalCode());
+                .withCountry(listing.getCountry());
+                .withLatitude(listing.latitude());
+                .withLongitude(listing.longitude());
     }
 
     public Long getId() {
