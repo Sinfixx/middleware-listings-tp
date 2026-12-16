@@ -2,23 +2,22 @@ package com.app.listings.web.controller;
 
 import com.app.listings.application.service.ListingService;
 import com.app.listings.application.service.UserService;
+import com.app.listings.domain.Category;
 import com.app.listings.domain.entity.Listing;
-import com.app.listings.domain.entity.User;
 import com.app.listings.web.dto.ListingRequestDto;
 import com.app.listings.web.dto.ListingResponseDto;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
-import org.springframework.data.web.PageableDefault;
 
-import java.net.URI;
-import java.util.List;
 import java.math.BigDecimal;
-import com.app.listings.domain.Category;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
+import java.net.URI;
 
 /**
  * LISTINGS controller - base version (before versioning).
@@ -50,8 +49,8 @@ public class ListingController {
     public ResponseEntity<ListingResponseDto> create(
             @Valid @RequestBody ListingRequestDto request,
             Authentication authentication) {
-        User owner = userService.findByEmail(authentication.getName());
-        Listing listing = listingService.create(owner.getId(), request);
+        Long ownerId = callerId(authentication);
+        Listing listing = listingService.create(ownerId, request);
         ListingResponseDto response = ListingResponseDto.from(listing);
 
         URI location = ServletUriComponentsBuilder
@@ -67,27 +66,47 @@ public class ListingController {
     public Page<ListingResponseDto> list(
             @RequestParam(required = false) Category category,
             @RequestParam(required = false) BigDecimal maxPrice,
-            @PageableDefault(size = 20) Pageable pageable) {
-        return listingService.list(category, maxPrice, pageable)
-                .map(ListingResponseDto::from);
+            @PageableDefault(size = 20) Pageable pageable,
+            Authentication authentication) {
+        Long callerId = callerId(authentication);
+        Page<Listing> page = listingService.list(category, maxPrice, callerId, pageable);
+        return page.map(ListingResponseDto::from);
     }
 
     @GetMapping("/{id}")
     public ListingResponseDto get(
             @PathVariable Long id,
             Authentication authentication) {
-        User requester = userService.findByEmail(authentication.getName());
-        Listing listing = listingService.findById(id, requester.getId());
+        Long callerId = callerId(authentication);
+        Listing listing = listingService.findById(id, callerId);
         return ListingResponseDto.from(listing);
     }
 
     @PutMapping("/{id}")
-    public ListingResponseDto update(@PathVariable Long id, @RequestBody ListingRequestDto request) {
-        throw new UnsupportedOperationException("Not implemented yet");
+    public ListingResponseDto update(
+            @PathVariable Long id,
+            @Valid @RequestBody ListingRequestDto request,
+            Authentication authentication) {
+        Long callerId = callerId(authentication);
+        Listing listing = listingService.update(id, callerId, request);
+        return ListingResponseDto.from(listing);
     }
 
+    @ResponseStatus(HttpStatus.NO_CONTENT)
     @DeleteMapping("/{id}")
-    public void delete(@PathVariable Long id) {
-        throw new UnsupportedOperationException("Not implemented yet");
+    public void delete(
+            @PathVariable Long id,
+            Authentication authentication) {
+        Long callerId = callerId(authentication);
+        listingService.delete(id, callerId);
+    }
+
+    /** Id de l'appelant, ou null s'il n'est pas connecté. */
+    private Long callerId(Authentication authentication) {
+        if (authentication == null) {
+            return null;
+        }
+        String email = authentication.getName();
+        return userService.findByEmail(email).getId();
     }
 }

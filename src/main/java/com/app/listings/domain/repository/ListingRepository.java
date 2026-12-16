@@ -8,6 +8,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import java.math.BigDecimal;
+import java.util.Optional;
 
 /**
  * Listing repository. Only JpaRepository is exposed by the skeleton.
@@ -16,13 +17,23 @@ import java.math.BigDecimal;
  * active=false visibility, etc.) as needed by exercise.md Steps 2, 6 and 9.
  */
 public interface ListingRepository extends JpaRepository<Listing, Long> {
-    @Query("""
-         SELECT l FROM Listing l
-         WHERE (:category IS NULL OR l.category = :category)
-         AND (:maxPrice IS NULL OR l.price <= :maxPrice)
-         """)
-            Page<Listing> search(@Param("category") Category category,
-                                 @Param("maxPrice") BigDecimal maxPrice,
-                                 Pageable pageable);
 
+    @Query("""
+        SELECT l FROM Listing l
+        WHERE (:category IS NULL OR l.category = :category)
+          AND (:maxPrice IS NULL OR l.price <= :maxPrice)
+          AND (l.active = true OR l.owner.id = :callerId)
+        """)
+    Page<Listing> search(@Param("category") Category category,
+                         @Param("maxPrice") BigDecimal maxPrice,
+                         @Param("callerId") Long callerId,
+                         Pageable pageable);
+
+    @Query("""
+        SELECT l FROM Listing l
+        WHERE l.id = :id
+          AND (l.active = true OR l.owner.id = :callerId)
+        """)
+    Optional<Listing> findVisibleById(@Param("id") Long id,
+                                      @Param("callerId") Long callerId);
 }
