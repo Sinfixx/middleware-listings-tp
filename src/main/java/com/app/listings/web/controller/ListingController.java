@@ -1,7 +1,6 @@
 package com.app.listings.web.controller;
 
 import com.app.listings.application.service.ListingService;
-import com.app.listings.application.service.UserService;
 import com.app.listings.domain.Category;
 import com.app.listings.domain.entity.Listing;
 import com.app.listings.web.dto.ListingRequestDto;
@@ -12,7 +11,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
@@ -38,19 +38,16 @@ import java.net.URI;
 public class ListingController {
 
     private final ListingService listingService;
-    private final UserService userService;
 
-    public ListingController(ListingService listingService, UserService userService) {
+    public ListingController(ListingService listingService) {
         this.listingService = listingService;
-        this.userService = userService;
     }
 
     @PostMapping
     public ResponseEntity<ListingResponseDto> create(
             @Valid @RequestBody ListingRequestDto request,
-            Authentication authentication) {
-        Long ownerId = callerId(authentication);
-        Listing listing = listingService.create(ownerId, request);
+            @AuthenticationPrincipal Jwt jwt) {
+        Listing listing = listingService.create(jwt.getSubject(), request);
         ListingResponseDto response = ListingResponseDto.from(listing);
 
         URI location = ServletUriComponentsBuilder
@@ -67,18 +64,16 @@ public class ListingController {
             @RequestParam(required = false) Category category,
             @RequestParam(required = false) BigDecimal maxPrice,
             @PageableDefault(size = 20) Pageable pageable,
-            Authentication authentication) {
-        Long callerId = callerId(authentication);
-        Page<Listing> page = listingService.list(category, maxPrice, callerId, pageable);
+            @AuthenticationPrincipal Jwt jwt) {
+        Page<Listing> page = listingService.list(category, maxPrice, subject(jwt), pageable);
         return page.map(ListingResponseDto::from);
     }
 
     @GetMapping("/{id}")
     public ListingResponseDto get(
             @PathVariable Long id,
-            Authentication authentication) {
-        Long callerId = callerId(authentication);
-        Listing listing = listingService.findById(id, callerId);
+            @AuthenticationPrincipal Jwt jwt) {
+        Listing listing = listingService.findById(id, subject(jwt));
         return ListingResponseDto.from(listing);
     }
 
@@ -86,27 +81,18 @@ public class ListingController {
     public ListingResponseDto update(
             @PathVariable Long id,
             @Valid @RequestBody ListingRequestDto request,
-            Authentication authentication) {
-        Long callerId = callerId(authentication);
-        Listing listing = listingService.update(id, callerId, request);
+            @AuthenticationPrincipal Jwt jwt) {
+        Listing listing = listingService.update(id, jwt.getSubject(), request);
         return ListingResponseDto.from(listing);
     }
 
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @DeleteMapping("/{id}")
-    public void delete(
-            @PathVariable Long id,
-            Authentication authentication) {
-        Long callerId = callerId(authentication);
-        listingService.delete(id, callerId);
+    public void delete(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
+        listingService.delete(id, jwt.getSubject());
     }
 
-    /** Id de l'appelant, ou null s'il n'est pas connecté. */
-    private Long callerId(Authentication authentication) {
-        if (authentication == null) {
-            return null;
-        }
-        String email = authentication.getName();
-        return userService.findByEmail(email).getId();
+    private String subject(Jwt jwt) {
+        return jwt == null ? null : jwt.getSubject();
     }
 }

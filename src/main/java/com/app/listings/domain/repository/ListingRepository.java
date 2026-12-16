@@ -22,18 +22,18 @@ public interface ListingRepository extends JpaRepository<Listing, Long> {
         SELECT l FROM Listing l
         WHERE (:category IS NULL OR l.category = :category)
           AND (:maxPrice IS NULL OR l.price <= :maxPrice)
-          AND (l.active = true OR l.owner.id = :callerId)
+          AND (l.active = true OR l.ownerSub = :callerSub)
         """)
     Page<Listing> search(@Param("category") Category category,
                          @Param("maxPrice") BigDecimal maxPrice,
-                         @Param("callerId") Long callerId,
+                         @Param("callerSub") String callerSub,
                          Pageable pageable);
 
     @Query("""
         SELECT l FROM Listing l
         WHERE l.id = :id
-          AND (l.active = true OR l.owner.id = :callerId)
+          AND (l.active = true OR l.ownerSub = :callerSub)
         """)
     Optional<Listing> findVisibleById(@Param("id") Long id,
-                                      @Param("callerId") Long callerId);
+                                      @Param("callerSub") String callerSub);
 }

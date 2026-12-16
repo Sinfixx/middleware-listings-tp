@@ -19,16 +19,16 @@ import java.math.BigDecimal;
  */
 public interface ListingService {
 
-    Listing create(Long ownerId, ListingRequestDto dto);
+    Listing create(String ownerSub, ListingRequestDto dto);
 
-    Listing findById(Long id, Long requestingUserId);
+    Listing findById(Long id, String requestingUserSub);
 
     Page<Listing> list(Category category,
                        BigDecimal maxPrice,
-                       Long callerId,
+                       String callerSub,
                        Pageable pageable);
 
-    Listing update(Long id, Long requestingUserId, ListingRequestDto dto);
+    Listing update(Long id, String requestingUserSub, ListingRequestDto dto);
 
-    void delete(Long id, Long requestingUserId);
+    void delete(Long id, String requestingUserSub);
 }

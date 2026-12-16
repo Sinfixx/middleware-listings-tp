@@ -1,6 +1,5 @@
 package com.app.listings.web.advice;
 
-import com.app.listings.domain.exception.EmailAlreadyExistsException;
 import com.app.listings.domain.exception.ResourceNotFoundException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -30,7 +29,6 @@ import java.util.Map;
  *       exceptions (400 unreadable body, type mismatch, missing or invalid
  *       parameter, unknown API version; 404 unknown path; 405; 406; 415);</li>
  *   <li>422: bean validation of a request body, with a {@code fields} map;</li>
- *   <li>409: {@link EmailAlreadyExistsException};</li>
  *   <li>500: catch-all for any other exception.</li>
  * </ul>
  *
@@ -53,11 +51,6 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 fields.put(fe.getField(), fe.getDefaultMessage()));
         problem.setProperty("fields", fields);
         return handleExceptionInternal(ex, problem, headers, HttpStatus.UNPROCESSABLE_ENTITY, request);
-    }
-
-    @ExceptionHandler(EmailAlreadyExistsException.class)
-    public ProblemDetail handleEmailTaken(EmailAlreadyExistsException ex) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 
     @ExceptionHandler(ResourceNotFoundException.class)

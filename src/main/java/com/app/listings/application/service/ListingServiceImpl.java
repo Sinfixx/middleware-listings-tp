@@ -2,10 +2,8 @@ package com.app.listings.application.service;
 
 import com.app.listings.domain.Category;
 import com.app.listings.domain.entity.Listing;
-import com.app.listings.domain.entity.User;
 import com.app.listings.domain.exception.ResourceNotFoundException;
 import com.app.listings.domain.repository.ListingRepository;
-import com.app.listings.domain.repository.UserRepository;
 import com.app.listings.web.dto.ListingRequestDto;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -18,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Objects;
 
 /**
  * ListingService implementation.
@@ -29,25 +28,19 @@ import java.time.temporal.ChronoUnit;
 public class ListingServiceImpl implements ListingService {
 
     private final ListingRepository listingRepository;
-    private final UserRepository userRepository;
     private final Counter creationsCounter;
 
     public ListingServiceImpl(
             ListingRepository listingRepository,
-            UserRepository userRepository,
             MeterRegistry meterRegistry) {
         this.listingRepository = listingRepository;
-        this.userRepository = userRepository;
         this.creationsCounter = Counter.builder("listings.creations")
                 .description("Number of listings successfully created")
                 .register(meterRegistry);
     }
 
     @Override
-    public Listing create(Long ownerId, ListingRequestDto dto) {
-        User owner = userRepository.findById(ownerId)
-                .orElseThrow(() -> new IllegalArgumentException("Unknown user id " + ownerId));
-
+    public Listing create(String ownerSub, ListingRequestDto dto) {
         Listing listing = new Listing()
                 .withTitle(dto.getTitle())
                 .withDescription(dto.getDescription())
@@ -55,7 +48,7 @@ public class ListingServiceImpl implements ListingService {
                 .withCategory(dto.getCategory())
                 .withCreationDate(Instant.now().truncatedTo(ChronoUnit.MICROS))
                 .withActive(true)
-                .withOwner(owner);
+                .withOwnerSub(ownerSub);
 
         Listing savedListing = listingRepository.save(listing);
         creationsCounter.increment();
@@ -64,23 +57,23 @@ public class ListingServiceImpl implements ListingService {
 
     @Override
     @Transactional(readOnly = true)
-    public Listing findById(Long id, Long requestingUserId) {
-        return loadVisible(id, requestingUserId);
+    public Listing findById(Long id, String requestingUserSub) {
+        return loadVisible(id, requestingUserSub);
     }
 
     @Override
     @Transactional(readOnly = true)
     public Page<Listing> list(Category category,
                               BigDecimal maxPrice,
-                              Long callerId,
+                              String callerSub,
                               Pageable pageable) {
-        return listingRepository.search(category, maxPrice, callerId, pageable);
+        return listingRepository.search(category, maxPrice, callerSub, pageable);
     }
 
     @Override
-    public Listing update(Long id, Long requestingUserId, ListingRequestDto dto) {
-        Listing listing = loadVisible(id, requestingUserId);
-        checkOwner(listing, requestingUserId);
+    public Listing update(Long id, String requestingUserSub, ListingRequestDto dto) {
+        Listing listing = loadVisible(id, requestingUserSub);
+        checkOwner(listing, requestingUserSub);
 
         listing.withTitle(dto.getTitle())
                 .withDescription(dto.getDescription())
@@ -95,24 +88,22 @@ public class ListingServiceImpl implements ListingService {
     }
 
     @Override
-    public void delete(Long id, Long requestingUserId) {
-        Listing listing = loadVisible(id, requestingUserId);
-        checkOwner(listing, requestingUserId);
+    public void delete(Long id, String requestingUserSub) {
+        Listing listing = loadVisible(id, requestingUserSub);
+        checkOwner(listing, requestingUserSub);
 
         listingRepository.delete(listing);
     }
 
     /** Charge l'annonce si l'appelant a le droit de la voir, sinon 404. */
-    private Listing loadVisible(Long id, Long callerId) {
-        return listingRepository.findVisibleById(id, callerId)
+    private Listing loadVisible(Long id, String callerSub) {
+        return listingRepository.findVisibleById(id, callerSub)
                 .orElseThrow(() -> new ResourceNotFoundException("Listing", id));
     }
 
     /** Vérifie que l'appelant est le propriétaire, sinon 403. */
-    private void checkOwner(Listing listing, Long callerId) {
-        Long ownerId = listing.getOwner().getId();
-
-        if (!ownerId.equals(callerId)) {
+    private void checkOwner(Listing listing, String callerSub) {
+        if (callerSub == null || !Objects.equals(listing.getOwnerSub(), callerSub)) {
             throw new AccessDeniedException("Not the owner of listing " + listing.getId());
         }
     }

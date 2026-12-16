@@ -1,7 +1,6 @@
 package com.app.listings;
 
 import com.app.listings.domain.repository.ListingRepository;
-import com.app.listings.domain.repository.UserRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -15,8 +14,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Test template (starting point).
  *
  * This test only checks that the Spring context starts correctly:
- * PostgreSQL, Liquibase (v1.0 changelog applied),
- * domain and persistence beans. This is the minimal foundation of the whole exercise.
+ * PostgreSQL, Liquibase, domain and persistence beans. This is the minimal
+ * foundation of the whole exercise.
  *
  * NB: it assumes a running PostgreSQL reachable at `jdbc:postgresql://localhost:5435/listings`
  * (i.e. `docker compose up` in this folder), and that the `app_user` / `listing`
@@ -40,9 +39,6 @@ class ListingsSmokeTest {
     private ApplicationContext applicationContext;
 
     @Autowired
-    private UserRepository userRepository;
-
-    @Autowired
     private ListingRepository listingRepository;
 
     @Test
@@ -50,7 +46,6 @@ class ListingsSmokeTest {
     void contextLoads() {
         assertThat(applicationContext).isNotNull();
         assertThat(applicationContext.getBean(ListingsApplication.class)).isNotNull();
-        assertThat(userRepository).isNotNull();
         assertThat(listingRepository).isNotNull();
     }
 }
