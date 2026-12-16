@@ -139,7 +139,7 @@ the second one fail to start.
 ### Mode 1 — Docker Compose
 
 ```bash
-cd springboot/
+cd middleware-listings-tp/
 docker compose up -d --build         # build the image, start API + PostgreSQL
 docker compose ps                    # wait for "healthy" on both
 curl -fsS http://localhost:8080/actuator/health
@@ -154,7 +154,7 @@ curl -fsS http://localhost:8080/actuator/health
 ### Mode 2 — Maven on the host
 
 ```bash
-cd springboot/
+cd middleware-listings-tp/
 docker compose up -d listings-postgres       # only the database
 mvn spring-boot:run
 curl -fsS http://localhost:8080/actuator/health
@@ -177,9 +177,7 @@ The app reads `jdbc:postgresql://localhost:5435/listings` (user / password
 | <http://localhost:8082/?pgsql=listings-postgres&username=listings&db=listings> | Adminer, the database in the browser (password `listings`) |
 | <http://localhost:8080/actuator/liquibase> | the Liquibase changeSets applied to the database |
 
-On day 1 the business endpoints (`/auth/*`, `/listings*`) exist but return
-**500** with a `Not implemented yet` message, or **401** without credentials.
-The steps of [`exercise.md`](exercise.md) implement them.
+The business endpoints (`/auth/*`, `/listings*`) are described in [API](#api).
 
 ---
 
@@ -338,31 +336,115 @@ Then rebuild (`docker compose up -d --build listings-api`).
 
 ---
 
-## To implement (summary — the contract is in `exercise.md`)
+## API
 
-**Core**
+Authentication is HTTP Basic (email / password). Reading listings is public;
+only the owner updates or deletes a listing. Errors are problem details
+(`application/problem+json`).
 
-1. **User accounts** — wire `/auth/register` and `/auth/me`.
-2. **Listings CRUD (V1)** — `v1.0.2` changelog, entity, DTOs, pagination,
-   filters, 404 / 400 / 422.
-3. **Access rules** — public reads, `SELLER` writes, owner-only 403, hidden
-   listings, stateless session.
-5. **Schema evolution** — `v1.1` changelog, 7 V2 columns.
-6. **Versioning** — `?version=V1|V2`, default V1, deprecation headers, V2
-   visibility, two OpenAPI groups.
-8. **Metrics** — counter `listings.creations`.
+| Endpoint | Auth | Success | Errors |
+|---|---|---|---|
+| `POST /auth/register` | no | 201 | 400, 409, 422 |
+| `GET /auth/me` | yes | 200 | 401 |
+| `POST /listings` | yes | 201 + `Location` | 400, 401, 422 |
+| `GET /listings` | no | 200 | 400 |
+| `GET /listings/{id}` | no | 200 | 400, 404 |
+| `PUT /listings/{id}` | owner | 200 | 400, 401, 403, 404, 422 |
+| `DELETE /listings/{id}` | owner | 204 | 400, 401, 403, 404 |
 
-**Bonus** (start only when the core is green)
+```bash
+API=http://localhost:8080
+JSON='Content-Type: application/json'
+ALICE=alice@test.org:secret123
 
-4. **Content negotiation** — JSON + XML, 415 / 406.
-7. **GPS enrichment** — Nominatim through `RestClient`, 3 s timeout, fallback.
-9. **Distance search** — V2 only.
+# Register (409 if the account already exists), then read your account
+curl -i -H "$JSON" "$API/auth/register" \
+  -d '{"email":"alice@test.org","username":"alice","password":"secret123"}'
+curl -u "$ALICE" "$API/auth/me"
 
-**Delivery**
+# Create: the Location header gives the URL of the listing
+curl -i -u "$ALICE" -H "$JSON" "$API/listings" \
+  -d '{"title":"Bike","description":"road bike","price":350,"category":"SPORTS"}'
 
-10. **Final integration** — green build, clean code, complete README.
+ID=1   # the id returned by the creation
 
-> **Technical note**: referential integrity between `listing` and `app_user` is
-> carried by the JPA relation (`@ManyToOne owner`). You may add a database
-> foreign key in your `v1.0.2-listing.yaml` changeSet. Keep every migration
-> additive.
+# Search (every parameter is optional), then read one listing
+curl "$API/listings?category=SPORTS&maxPrice=400&page=0&size=10"
+curl "$API/listings/$ID"
+
+# Update: "active": false hides the listing from everyone but its owner
+curl -X PUT -u "$ALICE" -H "$JSON" "$API/listings/$ID" \
+  -d '{"title":"Bike","price":300,"category":"SPORTS","active":true}'
+
+# Delete
+curl -i -X DELETE -u "$ALICE" "$API/listings/$ID"
+```
+
+Categories: `ELECTRONICS`, `FURNITURE`, `CLOTHING`, `BOOKS`, `VEHICLES`,
+`SPORTS`, `HOUSEHOLD`, `GARDEN`, `OTHER`.
+
+---
+
+## Versioning
+
+The query parameter `?version=V1|V2` selects the version; V1 is the default.
+An unknown version answers 400 and lists `availableVersions`.
+
+- **V1** is deprecated: its responses carry the headers `Deprecation`
+  (2026-01-01) and `Sunset` (2027-01-01).
+- **V2** adds `negotiable` (visible to everyone), and `active`,
+  `streetAddress`, `city`, `postalCode`, `country`, `latitude`, `longitude`
+  (visible to the owner only).
+- A V1 `PUT` never changes the V2 fields. In a V2 `PUT`, an absent V2 field is
+  left unchanged.
+
+```bash
+# Write, then read V2 fields as the owner
+curl -X PUT -u "$ALICE" -H "$JSON" "$API/listings/$ID?version=V2" \
+  -d '{"title":"Bike","price":300,"category":"SPORTS","negotiable":true,"city":"Paris"}'
+curl -u "$ALICE" "$API/listings/$ID?version=V2"
+
+# The same listing for a visitor: no private field
+curl "$API/listings/$ID?version=V2"
+
+# V1 deprecation headers
+curl -i "$API/listings/$ID"
+```
+
+One OpenAPI document per version: `/v3/api-docs/listings-v1` and
+`/v3/api-docs/listings-v2`.
+
+---
+
+## Metrics
+
+The counter `listings.creations` increases by 1 on every successful creation.
+It exists from startup and restarts from 0 with the application.
+
+```bash
+curl "$API/actuator/metrics/listings.creations"
+```
+
+---
+
+## Technical choices
+
+- **Separate V2 request DTO**: the V1 DTO does not know the V2 fields, so a V1
+  client can neither write nor erase them.
+- **One service for both versions**: V1 and V2 share the same rules; only the
+  DTOs and the mappings differ.
+- **404, not 403, for a hidden listing**: a non-owner must not learn that it
+  exists.
+- **Visibility filtered in the SQL query**: the pages and `totalElements` stay
+  correct, which filtering in Java afterwards would break.
+- **Ownership checked in the service**: the security chain does not know the
+  owner of a listing without loading it.
+- **Stateless session**: Basic sends the credentials on every request, so a
+  server session would be useless.
+- **Additive migrations, nullable V2 columns**: existing rows and V1 clients
+  keep working.
+- **Counter registered at startup**: the metric is readable before the first
+  creation, instead of answering 404.
+
+The bonus steps are not implemented: XML (Step 4), GPS enrichment (Step 7) and
+distance search (Step 9).

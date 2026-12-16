@@ -23,15 +23,6 @@ import java.net.URI;
 /**
  * LISTINGS controller - base version (before versioning).
  *
- * To do (exercise.md):
- *  - Step 2: wire the five endpoints, pagination (Page) + filters
- *    (category, maxPrice), 201 + Location, 204 on delete
- *  - Step 3: anonymous reads (caller = null); owner-only and hidden-listing
- *    rules are enforced in the service
- *  - Step 6: declare each endpoint for version "1" and "2" (query parameter
- *    ?version=V1|V2, configured in ApiVersioningConfig), V2 visibility
- *  - Step 9 (bonus): distance search on the V2 list
- *
  * The response DTO illustrates the domain/DTO separation.
  */
 @RestController
