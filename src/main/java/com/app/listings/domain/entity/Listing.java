@@ -50,6 +50,27 @@ public class Listing {
     @JoinColumn(name = "user_id", nullable = false)
     private User owner;
 
+    @Column
+    private Boolean negotiable;
+
+    @Column(name = "street_address", length = 255)
+    private String streetAddress;
+
+    @Column(length = 100)
+    private String city;
+
+    @Column(name = "postal_code", length = 20)
+    private String postalCode;
+
+    @Column(length = 100)
+    private String country;
+
+    @Column
+    private Double latitude;
+
+    @Column
+    private Double longitude;
+
     public Listing() {
     }
 
@@ -117,6 +138,69 @@ public class Listing {
 
     public Listing withOwner(User owner) {
         this.owner = owner;
+        return this;
+    }
+
+    public Boolean getNegotiable() {
+        return negotiable;
+    }
+
+    public Listing withNegotiable(Boolean negotiable) {
+        this.negotiable = negotiable;
+        return this;
+    }
+
+    public String getStreetAddress() {
+        return streetAddress;
+    }
+
+    public Listing withStreetAddress(String streetAddress) {
+        this.streetAddress = streetAddress;
+        return this;
+    }
+
+    public String getCity() {
+        return city;
+    }
+
+    public Listing withCity(String city) {
+        this.city = city;
+        return this;
+    }
+
+    public String getPostalCode() {
+        return postalCode;
+    }
+
+    public Listing withPostalCode(String postalCode) {
+        this.postalCode = postalCode;
+        return this;
+    }
+
+    public String getCountry() {
+        return country;
+    }
+
+    public Listing withCountry(String country) {
+        this.country = country;
+        return this;
+    }
+
+    public Double getLatitude() {
+        return latitude;
+    }
+
+    public Listing withLatitude(Double latitude) {
+        this.latitude = latitude;
+        return this;
+    }
+
+    public Double getLongitude() {
+        return longitude;
+    }
+
+    public Listing withLongitude(Double longitude) {
+        this.longitude = longitude;
         return this;
     }
 }
